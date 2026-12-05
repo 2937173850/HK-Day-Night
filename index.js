@@ -1,7 +1,7 @@
 import { isGenerating, redisplayChat, isChatSaving, getRequestHeaders } from '../../../../script.js';
 import { getScriptsByType, saveScriptsByType, SCRIPT_TYPES, isScopedScriptsAllowed } from '../../../extensions/regex/engine.js';
 import { fits, plan, rebindPlan, tags } from './plan.js';
-import { normalizeCss, colorProblem, themeProblem, resolveAppliedTheme } from './theme.js';
+import { normalizeCss, colorProblem, themeProblem, resolveAppliedTheme, colorMap, cleanLocalTheme, chooseThemeSource } from './theme.js';
 function bootstrap(){
  const KEY='hk_day_night';
  const ctx=()=>SillyTavern.getContext();
@@ -24,21 +24,41 @@ function bootstrap(){
   try{const response=await fetch('/api/settings/get',{method:'POST',headers:getRequestHeaders(),body:'{}',cache:'no-cache',signal:controller.signal});if(!response.ok)throw Error('无法读取酒馆本地主题（HTTP '+response.status+'）');const data=await response.json();if(!Array.isArray(data.themes))throw Error('酒馆未返回主题列表');return data.themes;}
   finally{clearTimeout(timer);}
  }
- function pickTheme(all,name){const matches=all.filter(x=>x?.name===name);if(matches.length!==1)throw Error(matches.length?'有同名主题，请更换不同名称：'+name:'本地主题不存在，请确认已导入：'+name);return matches[0];}
+ function pickTheme(all,name,local){return chooseThemeSource(all,local,name);}
+ function captureTheme(){const p=power(),snapshot={name:p.theme,custom_css:p.custom_css};for(const key of Object.keys(colorMap))if(typeof p[key]==='string')snapshot[key]=p[key];return snapshot;}
+ function applyKnownColors(target){
+  const p=power(),root=document.documentElement;
+  for(const [key,[selector,variable]] of Object.entries(colorMap)){
+   const value=target[key];if(typeof value!=='string')continue;
+   const control=$el(selector);p[key]=value;root.style.setProperty(variable,value);
+   if(control&&control.getAttribute('color')!==value)control.setAttribute('color',value);
+   if(key==='main_text_color'){const parts=value.match(/rgba?\(([^)]+)\)/i)?.[1]?.split(',');if(parts?.length>=3)for(const [i,suffix] of ['R','G','B','A'].entries())root.style.setProperty('--SmartThemeCheckboxBgColor'+suffix,(parts[i]??'1').trim());}
+   if(key==='blur_tint_color')$el('meta[name="theme-color"]')?.setAttribute('content',value);
+  }
+ }
  function problem(target){const style=$el('#custom-style');return themeProblem(target,power(),style?.textContent,!!style?.sheet&&!style.sheet.disabled,document.documentElement.style.getPropertyValue('--SmartThemeBodyColor'));}
  function dispatchTheme(name){const el=$el('#themes');if(!el||!themes().includes(name))throw Error('找不到主题：'+name);el.value=name;if(el.value!==name)throw Error('主题选择器拒绝目标主题');if(typeof window.jQuery==='function')window.jQuery(el).val(name).trigger('change');else el.dispatchEvent(new Event('change',{bubbles:true}));}
- function dispatchCSS(css){const el=$el('#customCSS');if(!el)throw Error('找不到酒馆自定义 CSS 编辑器');el.value=css;el.dispatchEvent(new Event('input',{bubbles:true}));}
- async function setTheme(target){
+ function dispatchCSS(css){
+  const el=$el('#customCSS');if(el){el.value=css;el.dispatchEvent(new Event('input',{bubbles:true}));}
+  // Use the same host style node as SillyTavern and st-mate, not a competing overlay.
+  power().custom_css=css;let style=$el('#custom-style');
+  if(!style){style=document.createElement('style');style.id='custom-style';document.head.append(style);}
+  if(style.tagName!=='STYLE')throw Error('酒馆自定义样式节点异常');
+  if(normalizeCss(style.textContent)!==normalizeCss(css))style.textContent=css;
+ }
+ async function setTheme(target,guard=()=>{}){
   const before={name:themeNow(),css:power().custom_css};
   dispatchTheme(target.name);
-  // Other UI extensions may complete their native theme handler asynchronously.
-  await new Promise(resolve=>setTimeout(resolve,160));
+  await new Promise(resolve=>setTimeout(resolve,160));guard();
+  if(themeNow()!==target.name)throw Error('主题名称被其他美化控制器恢复；请检查砚台的角色专属固定主题');
   const known=typeof target.custom_css==='string';
-  const css=known?target.custom_css:power().custom_css;
-  const changed=before.name===target.name||normalizeCss(css)!==normalizeCss(before.css);
-  if(themeNow()===target.name&&!colorProblem(target,power())&&typeof css==='string'&&(known||changed)){
+  if(known){
+   if(target.localFile)applyKnownColors(target);
+   if(colorProblem(target,power()))throw Error(colorProblem(target,power()));
    const style=$el('#custom-style');
-   if(normalizeCss(style?.textContent)!==normalizeCss(css)||normalizeCss(power().custom_css)!==normalizeCss(css)||(!style?.sheet&&css.length>0))dispatchCSS(css);
+   if(normalizeCss(power().custom_css)!==normalizeCss(target.custom_css)||normalizeCss(style?.textContent)!==normalizeCss(target.custom_css)||(!style?.sheet&&target.custom_css.length>0))dispatchCSS(target.custom_css);
+  }else if(before.name!==target.name&&normalizeCss(power().custom_css)===normalizeCss(before.css)){
+   throw Error('当前酒馆只返回主题名称，CSS 未切换。请长按邮票，在“本地主题文件（兼容）”选择两套原始 JSON 后保存');
   }
   const style=$el('#custom-style');
   return resolveAppliedTheme(target,before,power(),style?.textContent,!!style?.sheet&&!style.sheet.disabled,document.documentElement.style.getPropertyValue('--SmartThemeBodyColor'));
@@ -46,9 +66,9 @@ function bootstrap(){
  function update(){if(!stamp)return;const b=config().binding;const mode=b&&themeNow()===b.nightTheme?'night':b&&themeNow()===b.dayTheme?'day':/AFTER DARK|港島夜遊/.test(themeNow())?'night':'day';stamp.dataset.mode=mode;stamp.textContent=mode==='night'?'☾':'☀';stamp.title=stamp.ariaLabel=b?'切换日月（长按修改绑定）':'绑定港島日月';stamp.disabled=busy||isGenerating();stamp.hidden=config().enabled===false||!!b&&avatar()!==b.avatar;}
  function syncCheckboxes(arr){for(const s of arr){const row=document.getElementById(s.id);const input=row?.querySelector('.disable_regex');if(input)input.checked=!!s.disabled;}}
  function verifyRegex(scope,next){const current=scripts(scope);if(current.length!==next.length||next.some(s=>{const found=current.filter(x=>x.id===s.id);return found.length!==1||!!found[0].disabled!==!!s.disabled;}))throw Error('正则保存后的状态不一致');}
- async function applyBinding(b,mode,{previous=null,saveBinding=false,enabled=true}={}){
+ async function applyBinding(b,mode,{previous=null,saveBinding=false,enabled=true,localThemes=config().localThemes??[]}={}){
   if(blocked())throw Error('请等生成、保存或编辑结束再操作');validBinding(b);
-  const oldTheme=themeNow(),oldCSS=power().custom_css,chatId=ctx().getCurrentChatId(),char=avatar();
+  const oldSnapshot=captureTheme(),oldTheme=oldSnapshot.name,oldCSS=oldSnapshot.custom_css,chatId=ctx().getCurrentChatId(),char=avatar();
   const chatEl=$el('#chat'),first=chatEl?.querySelector('.mes[mesid]'),start=Number(first?.getAttribute('mesid'));
   const bottom=chatEl?chatEl.scrollHeight-chatEl.scrollTop-chatEl.clientHeight<80:false,top=chatEl?.scrollTop??0;
   const sameChat=()=>avatar()===char&&ctx().getCurrentChatId()===chatId;
@@ -57,23 +77,24 @@ function bootstrap(){
   let old,next,oldTarget,themeTouched=false,regexTouched=false;
   busy=true;update();
   try{
-   const all=await readThemes();guard();validBinding(b);
+   const hasBoth=[b.dayTheme,b.nightTheme].every(name=>localThemes.some(x=>x?.name===name));
+   const all=hasBoth?[]:await readThemes().catch(err=>{console.warn('[港島日月] 主题列表读取失败',err);return [];});guard();validBinding(b);
    if(themeNow()!==oldTheme||power().custom_css!==oldCSS)throw Error('读取主题时设置发生变化，请重试');
-   const day=pickTheme(all,b.dayTheme),night=pickTheme(all,b.nightTheme);
-   oldTarget=pickTheme(all,oldTheme);
+   const day=pickTheme(all,b.dayTheme,localThemes),night=pickTheme(all,b.nightTheme,localThemes);
+   oldTarget=oldSnapshot;
    if(!themes().includes(oldTheme))throw Error('当前主题已不在列表中，请先手动选择有效主题');
    let target=mode==='day'?day:night;
    old=scripts(b.scope).map(s=>({...s}));next=saveBinding?rebindPlan(old,b,mode,previous):plan(old,b,mode);
    // Theme is checked before a single regex is changed.
-   themeTouched=true;target=await setTheme(target);guard();
+   themeTouched=true;target=await setTheme(target,guard);guard();
    regexTouched=true;await saveScriptsByType(next,typeOf(b.scope));guard();verifyRegex(b.scope,next);syncCheckboxes(next);
    await redraw();guard();
    // Allow synchronous and next-frame UI changes; verify again after chat re-render.
    await new Promise(resolve=>setTimeout(resolve,120));guard();
-   if(problem(target)){target=await setTheme(target);guard();}
+   if(problem(target)){target=await setTheme(target,guard);guard();}
    const err=problem(target);if(err)throw Error(err+'（聊天刷新后）');
    verifyRegex(b.scope,next);
-   if(saveBinding){config().binding=b;config().enabled=enabled;}
+   if(saveBinding){config().binding=b;config().enabled=enabled;config().localThemes=localThemes;}
    ctx().saveSettingsDebounced();
   }catch(e){
    console.error('[港島日月]',e);
@@ -82,7 +103,7 @@ function bootstrap(){
     if(b.scope==='global'||avatar()===char){try{await saveScriptsByType(old,typeOf(b.scope));verifyRegex(b.scope,old);syncCheckboxes(old);}catch(err){console.error('[港島日月] regex rollback',err);failures.push('正则');}}
     else failures.push('原角色正则（角色已切换）');
    }
-   if(themeTouched){try{dispatchTheme(oldTheme);if(themeNow()!==oldTheme)throw Error('原主题未恢复');if(typeof oldCSS==='string'&&(normalizeCss(power().custom_css)!==normalizeCss(oldCSS)||normalizeCss($el('#custom-style')?.textContent)!==normalizeCss(oldCSS)))dispatchCSS(oldCSS);if(normalizeCss(power().custom_css)!==normalizeCss(oldCSS)||normalizeCss($el('#custom-style')?.textContent)!==normalizeCss(oldCSS))throw Error('原 CSS 未恢复');if(oldTarget&&colorProblem(oldTarget,power()))throw Error('原主题颜色未恢复');}catch(err){console.error('[港島日月] theme rollback',err);failures.push('主题');}}
+   if(themeTouched){try{dispatchTheme(oldTheme);if(themeNow()!==oldTheme)throw Error('原主题未恢复');applyKnownColors(oldSnapshot);if(typeof oldCSS==='string'&&(normalizeCss(power().custom_css)!==normalizeCss(oldCSS)||normalizeCss($el('#custom-style')?.textContent)!==normalizeCss(oldCSS)))dispatchCSS(oldCSS);if(normalizeCss(power().custom_css)!==normalizeCss(oldCSS)||normalizeCss($el('#custom-style')?.textContent)!==normalizeCss(oldCSS))throw Error('原 CSS 未恢复');if(oldTarget&&colorProblem(oldTarget,power()))throw Error('原主题颜色未恢复');}catch(err){console.error('[港島日月] theme rollback',err);failures.push('主题');}}
    if(regexTouched){try{await redraw();}catch(err){console.error('[港島日月] redraw rollback',err);failures.push('聊天显示');}}
    if(themeTouched||regexTouched)ctx().saveSettingsDebounced();
    if(failures.length)say('恢复未完全成功，请手动核对：'+failures.join('、'),'error');
@@ -96,12 +117,32 @@ function bootstrap(){
   const b=config().binding??{},selectedAvatar=avatar(),opts=themes().map(x=>[x,x]),preferred=(old,names)=>themes().includes(old)?old:names.find(x=>themes().includes(x));
   const day=field(dialog,'白天主题',opts,preferred(b.dayTheme,['港島生活誌 / DAILY EDITION','港島生活誌 DAILY EDITION · Tram Fix','港島生活誌 DAILY EDITION']));
   const night=field(dialog,'夜间主题',opts,preferred(b.nightTheme,['港島夜遊 / AFTER DARK','港島夜遊 / AFTER DARK V3']));
+  const localSection=document.createElement('section');
+  const localTitle=document.createElement('h4');localTitle.textContent='本地主题文件（兼容）';localSection.append(localTitle);
+  const localHint=document.createElement('p');localHint.textContent='若主题名称已改变但 CSS 不变，请在下方选择原始白天、夜间 JSON。仅使用你信任的主题文件；CSS 可含外部字体或图片。文件保存在本机酒馆设置，不上传 GitHub。已有文件不必重复选择。';localSection.append(localHint);
+  const localInputs={};
+  for(const [m,select] of [['day',day],['night',night]]){
+   const label=document.createElement('label');label.textContent=m==='day'?'白天 JSON':'夜间 JSON';
+   const input=document.createElement('input');input.type='file';input.accept='.json,application/json';input.className='hkd-local-file';const status=document.createElement('small');
+   const refresh=()=>{const saved=(config().localThemes??[]).some(x=>x?.name===select.value);status.textContent=input.files?.[0]?.name??(saved?' 已保存本地文件':' 未选择（使用原生主题）');};
+   input.addEventListener('change',refresh);select.addEventListener('change',()=>{input.value='';refresh();});refresh();label.append(input,status);localSection.append(label);localInputs[m]=input;
+  }
+  dialog.append(localSection);
+  async function readSelectedLocalThemes(){
+   const saved=config().localThemes??[],result=[];
+   for(const [m,name] of [['day',day.value],['night',night.value]]){
+    const file=localInputs[m].files?.[0];
+    if(file){if(file.size>4000000)throw Error('主题文件太大（上限 4 MB）');const parsed=JSON.parse((await file.text()).replace(/^\uFEFF/,''));result.push(cleanLocalTheme(parsed,name));}
+    else{const existing=saved.find(x=>x?.name===name);if(existing)result.push(cleanLocalTheme(existing,name));}
+   }
+   return result;
+  }
   const mode=field(dialog,'保存后使用',[['day','日光'],['night','月色']],themeNow()===b.nightTheme||/AFTER DARK|港島夜遊/.test(themeNow())?'night':'day');
   const scope=field(dialog,'正则范围',[['global','全局正则'],['scoped','当前角色局部正则']],b.scope??(['global','scoped'].find(x=>scripts(x).some(s=>fits(s,0)))??'global'));const group=document.createElement('div');dialog.append(group);let fields={};
   function populate(){group.replaceChildren();for(const m of ['day','night']){const h=document.createElement('h4');h.textContent=m==='day'?'日光':'月色';group.append(h);fields[m]=tags.map((t,i)=>{const available=scripts(scope.value).filter(s=>fits(s,i));return field(group,['顶部','卷一','卷二','小剧场'][i],available.map(s=>[s.id,s.scriptName]),b.scope===scope.value?b[m]?.[i]:undefined);});}}
   scope.addEventListener('change',populate);populate();const enabled=document.createElement('label'),box=document.createElement('input');box.type='checkbox';box.checked=config().enabled!==false;enabled.append(box,' 显示邮票切换按钮');dialog.append(enabled);
   const buttons=document.createElement('div');buttons.className='hkd-buttons';const close=document.createElement('button');close.type='button';close.textContent='取消';close.onclick=()=>dialog.close();const save=document.createElement('button');save.type='button';save.textContent='保存並應用';
-  save.onclick=async()=>{if(save.disabled)return;save.disabled=true;close.disabled=true;try{const newB={avatar:selectedAvatar,scope:scope.value,dayTheme:day.value,nightTheme:night.value,day:fields.day.map(s=>s.value),night:fields.night.map(s=>s.value)};validBinding(newB);const previous=config().binding;if(previous?.avatar===newB.avatar&&previous.scope!==newB.scope){const active=scripts(previous.scope).some(x=>[...previous.day,...previous.night].includes(x.id)&&!x.disabled);if(active)throw Error('如需更换正则范围，请先关闭原绑定的启用正则（无需删除）');}await applyBinding(newB,mode.value,{previous,saveBinding:true,enabled:box.checked});dialog.close();say('绑定已保存并应用，旧文件保留','success');}catch(e){say(e.message,'error');}finally{save.disabled=false;close.disabled=false;}};
+  save.onclick=async()=>{if(save.disabled)return;save.disabled=true;close.disabled=true;try{const newB={avatar:selectedAvatar,scope:scope.value,dayTheme:day.value,nightTheme:night.value,day:fields.day.map(s=>s.value),night:fields.night.map(s=>s.value)};validBinding(newB);const previous=config().binding;if(previous?.avatar===newB.avatar&&previous.scope!==newB.scope){const active=scripts(previous.scope).some(x=>[...previous.day,...previous.night].includes(x.id)&&!x.disabled);if(active)throw Error('如需更换正则范围，请先关闭原绑定的启用正则（无需删除）');}const localThemes=await readSelectedLocalThemes();await applyBinding(newB,mode.value,{previous,saveBinding:true,enabled:box.checked,localThemes});dialog.close();say('绑定已保存并应用，旧文件保留','success');}catch(e){say(e.message,'error');}finally{save.disabled=false;close.disabled=false;}};
   buttons.append(close,save);dialog.append(buttons);document.body.append(dialog);dialog.showModal();
  }
  function mount(){

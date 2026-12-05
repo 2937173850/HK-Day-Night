@@ -4,3 +4,5 @@
 @media(max-width:480px){#send_form>#hkd-switch-stamp{height:20px!important;width:30px!important;}}
 #send_form>#hkd-switch-stamp{-webkit-touch-callout:none!important;-webkit-user-select:none!important;}
 #hkd-binding-dialog button:disabled{opacity:.55;cursor:wait;}
+
+#hkd-binding-dialog .hkd-local-file{display:block;max-width:100%;width:100%;font-size:12px;margin:5px 0;color:#dfe8f1!important}#hkd-binding-dialog small{display:block;color:#a1b3c2!important;overflow-wrap:anywhere}#hkd-binding-dialog section{border-top:1px solid #758e9f55;padding-top:5px}

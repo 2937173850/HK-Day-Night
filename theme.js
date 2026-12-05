@@ -24,3 +24,24 @@ export function resolveAppliedTheme(target,before,p,styleText,styleActive,bodyCo
  const err=themeProblem(resolved,p,styleText,styleActive,bodyColor);if(err)throw Error(err);
  return resolved;
 }
+
+export const colorMap={"main_text_color":["#main-text-color-picker","--SmartThemeBodyColor"],"italics_text_color":["#italics-color-picker","--SmartThemeEmColor"],"underline_text_color":["#underline-color-picker","--SmartThemeUnderlineColor"],"quote_text_color":["#quote-color-picker","--SmartThemeQuoteColor"],"blur_tint_color":["#blur-tint-color-picker","--SmartThemeBlurTintColor"],"chat_tint_color":["#chat-tint-color-picker","--SmartThemeChatTintColor"],"user_mes_blur_tint_color":["#user-mes-blur-tint-color-picker","--SmartThemeUserMesBlurTintColor"],"bot_mes_blur_tint_color":["#bot-mes-blur-tint-color-picker","--SmartThemeBotMesBlurTintColor"],"shadow_color":["#shadow-color-picker","--SmartThemeShadowColor"],"border_color":["#border-color-picker","--SmartThemeBorderColor"]};
+export function cleanLocalTheme(raw,expectedName){
+ if(!raw||typeof raw!=='object'||raw.name!==expectedName)throw Error('文件内的主题名称与所选主题不一致');
+ if(typeof raw.custom_css!=='string'||!raw.custom_css.trim()||raw.custom_css.length>2000000)throw Error('请选择含完整自定义 CSS 的主题 JSON（CSS 不超过 2 MB）');
+ const out={name:raw.name,custom_css:raw.custom_css};
+ for(const key of Object.keys(colorMap)){
+  if(raw[key]===undefined)continue;
+  if(typeof raw[key]!=='string'||!/^rgba?\(\s*[\d.]+%?\s*,\s*[\d.]+%?\s*,\s*[\d.]+%?(?:\s*,\s*[\d.]+%?)?\s*\)$/i.test(raw[key]))throw Error('主题颜色格式不支持：'+key);
+  out[key]=raw[key];
+ }
+ if(!out.main_text_color)throw Error('主题文件缺少正文颜色');
+ return out;
+}
+export function chooseThemeSource(server,local,name){
+ const found=Array.isArray(local)?local.find(x=>x?.name===name):null;
+ if(found)return {...cleanLocalTheme(found,name),localFile:true};
+ const matches=Array.isArray(server)?server.filter(x=>x?.name===name):[];
+ if(matches.length>1)throw Error('有同名主题，请更换不同名称：'+name);
+ return matches[0]??{name};
+}
