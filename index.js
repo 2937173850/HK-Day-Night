@@ -1,4 +1,5 @@
-import { isGenerating, redisplayChat, isChatSaving, getRequestHeaders } from '../../../../script.js';
+import { isGenerating, messageFormatting, addCopyToCodeBlocks, isChatSaving, getRequestHeaders } from '../../../../script.js';
+import { needsRefresh, viewportTarget } from './viewport.js';
 import { getScriptsByType, saveScriptsByType, SCRIPT_TYPES, isScopedScriptsAllowed } from '../../../extensions/regex/engine.js';
 import { fits, plan, rebindPlan, tags } from './plan.js';
 import { normalizeCss, colorProblem, themeProblem, resolveAppliedTheme, colorMap, cleanLocalTheme, chooseThemeSource } from './theme.js';
@@ -13,7 +14,7 @@ function bootstrap(){
  const themeNow=()=>power().theme;
  const typeOf=scope=>scope==='scoped'?SCRIPT_TYPES.SCOPED:SCRIPT_TYPES.GLOBAL;
  const scripts=scope=>getScriptsByType(typeOf(scope),{allowedOnly:false});
- let busy=false,stamp,settingsBtn,dialog;
+ let busy=false,stamp,settingsBtn,dialog,lastSwitchToast;
  function say(msg,kind='info'){if(window.toastr?.[kind])window.toastr[kind](msg,'港島日月');else console.log('[港島日月]',msg);}
  function chatBusy(){return isGenerating()||isChatSaving||$('#curEditTextarea').length>0||$('#dialogue_del_mes_ok').is(':visible');}
  function blocked(){return busy||chatBusy();}
@@ -46,10 +47,10 @@ function bootstrap(){
   if(style.tagName!=='STYLE')throw Error('酒馆自定义样式节点异常');
   if(normalizeCss(style.textContent)!==normalizeCss(css))style.textContent=css;
  }
- async function setTheme(target,guard=()=>{}){
+ function setTheme(target,guard=()=>{}){
   const before={name:themeNow(),css:power().custom_css};
   dispatchTheme(target.name);
-  await new Promise(resolve=>setTimeout(resolve,160));guard();
+  guard();
   if(themeNow()!==target.name)throw Error('主题名称被其他美化控制器恢复；请检查砚台的角色专属固定主题');
   const known=typeof target.custom_css==='string';
   if(known){
@@ -63,17 +64,64 @@ function bootstrap(){
   const style=$el('#custom-style');
   return resolveAppliedTheme(target,before,power(),style?.textContent,!!style?.sheet&&!style.sheet.disabled,document.documentElement.style.getPropertyValue('--SmartThemeBodyColor'));
  }
- function update(){if(!stamp)return;const b=config().binding;const mode=b&&themeNow()===b.nightTheme?'night':b&&themeNow()===b.dayTheme?'day':/AFTER DARK|港島夜遊/.test(themeNow())?'night':'day';stamp.dataset.mode=mode;stamp.textContent=mode==='night'?'☾':'☀';stamp.title=stamp.ariaLabel=b?'切换日月（长按修改绑定）':'绑定港島日月';stamp.disabled=busy||isGenerating();stamp.hidden=config().enabled===false||!!b&&avatar()!==b.avatar;}
+ function update(){if(!stamp)return;const b=config().binding;const mode=b&&themeNow()===b.nightTheme?'night':b&&themeNow()===b.dayTheme?'day':/AFTER DARK|港島夜遊/.test(themeNow())?'night':'day';stamp.dataset.mode=mode;const glyph=mode==='night'?'☾':'☀';if(stamp.textContent!==glyph)stamp.textContent=glyph;stamp.title=stamp.ariaLabel=b?'切换日月（长按修改绑定）':'绑定港島日月';stamp.disabled=busy||isGenerating();stamp.hidden=config().enabled===false||!!b&&avatar()!==b.avatar;}
  function syncCheckboxes(arr){for(const s of arr){const row=document.getElementById(s.id);const input=row?.querySelector('.disable_regex');if(input)input.checked=!!s.disabled;}}
  function verifyRegex(scope,next){const current=scripts(scope);if(current.length!==next.length||next.some(s=>{const found=current.filter(x=>x.id===s.id);return found.length!==1||!!found[0].disabled!==!!s.disabled;}))throw Error('正则保存后的状态不一致');}
  async function applyBinding(b,mode,{previous=null,saveBinding=false,enabled=true,localThemes=config().localThemes??[]}={}){
   if(blocked())throw Error('请等生成、保存或编辑结束再操作');validBinding(b);
   const oldSnapshot=captureTheme(),oldTheme=oldSnapshot.name,oldCSS=oldSnapshot.custom_css,chatId=ctx().getCurrentChatId(),char=avatar();
-  const chatEl=$el('#chat'),first=chatEl?.querySelector('.mes[mesid]'),start=Number(first?.getAttribute('mesid'));
-  const bottom=chatEl?chatEl.scrollHeight-chatEl.scrollTop-chatEl.clientHeight<80:false,top=chatEl?.scrollTop??0;
+  const chatEl=$el('#chat');
   const sameChat=()=>avatar()===char&&ctx().getCurrentChatId()===chatId;
   const guard=()=>{if(!sameChat()||chatBusy())throw Error('聊天状态已变化，请空闲时重新操作');};
-  const redraw=async()=>{if(first&&Number.isInteger(start)&&start>=0&&sameChat()&&!isGenerating()){await redisplayChat({startIndex:start,fade:false});if(chatEl)chatEl.scrollTop=bottom?chatEl.scrollHeight:top;}};
+  let view=null,releaseView=()=>{},restoreView=()=>{},refreshRows=[];
+  function prepareView(){
+   if(!chatEl)return;
+   const root=chatEl.getBoundingClientRect(),oldTop=chatEl.scrollTop,oldMax=Math.max(0,chatEl.scrollHeight-chatEl.clientHeight);
+   const rows=[...chatEl.querySelectorAll('.mes[mesid]')];
+   const anchor=rows.find(row=>row.getBoundingClientRect().bottom>root.top&&row.getBoundingClientRect().top<root.bottom);
+   // Preserve a visible text/section landmark where possible; fall back to message offset.
+   const selector='p,h1,h2,h3,h4,details,blockquote,.ljth,.ljhk';
+   const landmarks=anchor?[...anchor.querySelectorAll('.mes_text :is('+selector+')')]:[];
+   const mark=landmarks.find(node=>{const r=node.getBoundingClientRect();return r.top>=root.top-3&&r.top<root.bottom&&r.height>0;});
+   const markText=mark?.textContent?.trim().slice(0,80),markTag=mark?.tagName;
+   const savedStyle=['scroll-behavior','overflow-anchor'].map(k=>[k,chatEl.style.getPropertyValue(k),chatEl.style.getPropertyPriority(k)]);
+   chatEl.style.setProperty('scroll-behavior','auto','important');chatEl.style.setProperty('overflow-anchor','none','important');
+   view={oldTop,atTop:oldTop<=2,atBottom:oldMax>2&&oldMax-oldTop<=12,anchor,anchorOffset:anchor?anchor.getBoundingClientRect().top-root.top:NaN,markText,markTag,markOffset:mark?mark.getBoundingClientRect().top-root.top:NaN};
+   refreshRows=rows.filter(row=>{const id=Number(row.getAttribute('mesid'));return Number.isInteger(id)&&id>=0&&row.querySelector('.mes_text')&&needsRefresh(ctx().chat[id],tags);});
+   let userMoved=false,released=false;
+   const stop=()=>{userMoved=true;releaseView();};
+   const events=['touchstart','wheel','pointerdown','keydown'];
+   for(const e of events)chatEl.addEventListener(e,stop,{passive:true});
+   releaseView=()=>{if(released)return;released=true;for(const [k,v,priority] of savedStyle){if(v)chatEl.style.setProperty(k,v,priority);else chatEl.style.removeProperty(k);}for(const e of events)chatEl.removeEventListener(e,stop);};
+   restoreView=()=>{if(userMoved||released||!sameChat()||!chatEl.isConnected)return;
+    const v=view,anchor=v.anchor?.isConnected?v.anchor:null;
+    const root=chatEl.getBoundingClientRect();
+    const matching=anchor&&v.markText?[...anchor.querySelectorAll('.mes_text :is('+selector+')')].find(node=>node.tagName===v.markTag&&node.textContent?.trim().slice(0,80)===v.markText):null;
+    const anchorNode=matching??anchor;
+    const offset=matching?v.markOffset:v.anchorOffset;
+    chatEl.scrollTop=viewportTarget({...v,anchorOffset:offset,newAnchorTop:anchorNode?.getBoundingClientRect().top,currentTop:chatEl.scrollTop,viewportTop:root.top,maxScroll:Math.max(0,chatEl.scrollHeight-chatEl.clientHeight)});
+   };
+  }
+  function redraw(){
+   if(!sameChat()||isGenerating())return;
+   // Use the same sanitizer options as the host's getMessageTextHTML, but retain
+   // the message wrapper, st-mate toolbar, avatar, attachments and scroll geometry.
+   for(const row of refreshRows){
+    if(!row.isConnected)continue;
+    const id=Number(row.getAttribute('mesid')),message=ctx().chat[id],body=row.querySelector('.mes_text');
+    if(!message||!body)continue;
+    const details=[...body.querySelectorAll('details')].map(x=>x.open);
+    const checked=[...body.querySelectorAll('input[type="radio"]:checked')].map(x=>x.value).filter(Boolean);
+    const override=message.extra?.uses_system_ui?{MESSAGE_ALLOW_SYSTEM_UI:true}:{};
+    const html=messageFormatting(message.extra?.display_text||message.mes,message.name,message.is_system,message.is_user,id,override,false);
+    $(body).html(html);
+    [...body.querySelectorAll('details')].forEach((x,i)=>{if(i<details.length)x.open=details[i];});
+    for(const radio of body.querySelectorAll('input[type="radio"]'))if(radio.value&&checked.includes(radio.value))radio.checked=true;
+    addCopyToCodeBlocks(body);
+   }
+   restoreView();
+  }
+  const settleView=()=>new Promise(resolve=>requestAnimationFrame(()=>{restoreView();requestAnimationFrame(()=>{restoreView();resolve();});}));
   let old,next,oldTarget,themeTouched=false,regexTouched=false;
   busy=true;update();
   try{
@@ -85,13 +133,18 @@ function bootstrap(){
    if(!themes().includes(oldTheme))throw Error('当前主题已不在列表中，请先手动选择有效主题');
    let target=mode==='day'?day:night;
    old=scripts(b.scope).map(s=>({...s}));next=saveBinding?rebindPlan(old,b,mode,previous):plan(old,b,mode);
-   // Theme is checked before a single regex is changed.
-   themeTouched=true;target=await setTheme(target,guard);guard();
-   regexTouched=true;await saveScriptsByType(next,typeOf(b.scope));guard();verifyRegex(b.scope,next);syncCheckboxes(next);
-   await redraw();guard();
-   // Allow synchronous and next-frame UI changes; verify again after chat re-render.
-   await new Promise(resolve=>setTimeout(resolve,120));guard();
-   if(problem(target)){target=await setTheme(target,guard);guard();}
+   prepareView();
+   // Native saveScriptsByType updates global/scoped regex memory synchronously
+   // before its first await. Apply theme and redraw in the same JS turn.
+   themeTouched=true;target=setTheme(target,guard);guard();
+   regexTouched=true;
+   const persist=saveScriptsByType(next,typeOf(b.scope));
+   try{
+    verifyRegex(b.scope,next);syncCheckboxes(next);redraw();
+   }finally{await persist;}
+   guard();verifyRegex(b.scope,next);
+   await settleView();guard();
+   if(problem(target)){target=setTheme(target,guard);restoreView();}
    const err=problem(target);if(err)throw Error(err+'（聊天刷新后）');
    verifyRegex(b.scope,next);
    if(saveBinding){config().binding=b;config().enabled=enabled;config().localThemes=localThemes;}
@@ -104,13 +157,13 @@ function bootstrap(){
     else failures.push('原角色正则（角色已切换）');
    }
    if(themeTouched){try{dispatchTheme(oldTheme);if(themeNow()!==oldTheme)throw Error('原主题未恢复');applyKnownColors(oldSnapshot);if(typeof oldCSS==='string'&&(normalizeCss(power().custom_css)!==normalizeCss(oldCSS)||normalizeCss($el('#custom-style')?.textContent)!==normalizeCss(oldCSS)))dispatchCSS(oldCSS);if(normalizeCss(power().custom_css)!==normalizeCss(oldCSS)||normalizeCss($el('#custom-style')?.textContent)!==normalizeCss(oldCSS))throw Error('原 CSS 未恢复');if(oldTarget&&colorProblem(oldTarget,power()))throw Error('原主题颜色未恢复');}catch(err){console.error('[港島日月] theme rollback',err);failures.push('主题');}}
-   if(regexTouched){try{await redraw();}catch(err){console.error('[港島日月] redraw rollback',err);failures.push('聊天显示');}}
+   if(regexTouched){try{redraw();}catch(err){console.error('[港島日月] redraw rollback',err);failures.push('聊天显示');}}
    if(themeTouched||regexTouched)ctx().saveSettingsDebounced();
    if(failures.length)say('恢复未完全成功，请手动核对：'+failures.join('、'),'error');
    throw e;
-  }finally{busy=false;update();}
+  }finally{try{restoreView();}finally{releaseView();busy=false;update();}}
  }
- async function switchMode(){if(blocked()){say('请等生成、保存或编辑结束再切换','warning');return;}const b=config().binding;if(!b){openSettings();return;}try{validBinding(b);}catch(e){say(e.message,'warning');openSettings();return;}const mode=themeNow()===b.nightTheme?'day':'night';try{await applyBinding(b,mode);say(mode==='night'?'月色未寄。':'日光未寄。','success');}catch(e){say('切换未完成：'+e.message,'error');}}
+ async function switchMode(){if(blocked()){say('请等生成、保存或编辑结束再切换','warning');return;}const b=config().binding;if(!b){openSettings();return;}try{validBinding(b);}catch(e){say(e.message,'warning');openSettings();return;}const mode=themeNow()===b.nightTheme?'day':'night';try{await applyBinding(b,mode);if(lastSwitchToast)window.toastr?.clear?.(lastSwitchToast);lastSwitchToast=window.toastr?.success?.(mode==='night'?'月色未寄。':'日光未寄。','港島日月',{timeOut:850,extendedTimeOut:0,showDuration:80,hideDuration:100});}catch(e){say('切换未完成：'+e.message,'error');}}
  function field(parent,label,options,value){const wrap=document.createElement('label');wrap.textContent=label;const select=document.createElement('select');select.add(new Option('请选择',''));for(const [v,t] of options)select.add(new Option(t,v));select.value=value??'';wrap.append(select);parent.append(wrap);return select;}
  function openSettings(){
   if(busy)return;if(!avatar()){say('先打开现代黎奖的私聊','warning');return;}if(dialog?.open)return;dialog?.remove();dialog=document.createElement('dialog');dialog.id='hkd-binding-dialog';const title=document.createElement('h3');title.textContent='港島日月 / 绑定设置';dialog.append(title);const hint=document.createElement('p');hint.textContent='随时修改绑定，无需删除旧主题或正则。保存后立即应用所选模式。仅支持同一范围内的八份显示正则；不自动启用角色权限。';dialog.append(hint);
