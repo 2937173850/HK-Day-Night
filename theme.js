@@ -11,3 +11,16 @@ export function themeProblem(target,p,styleText,styleActive,bodyColor){
  if(typeof target.main_text_color==='string'&&normalizeColor(bodyColor)!==normalizeColor(target.main_text_color))return '页面中的主题颜色未切换';
  return '';
 }
+
+export function resolveAppliedTheme(target,before,p,styleText,styleActive,bodyColor){
+ const known=typeof target.custom_css==='string';
+ if(p.theme!==target.name)throw Error('原生主题名称未切换');
+ const colors=colorProblem(target,p);if(colors)throw Error(colors);
+ const css=known?target.custom_css:p.custom_css;
+ if(typeof css!=='string')throw Error('原生切换后仍无法读取 CSS，请先在酒馆主题列表手动切换');
+ if(!known&&before.name!==target.name&&normalizeCss(css)===normalizeCss(before.css))throw Error('原生主题已改名，但 CSS 没有变化；请先手动切换检查，或取消砚台的角色主题绑定');
+ if(!known&&before.name===target.name&&!css.trim())throw Error('当前主题没有可校验的 CSS，请先手动选择该主题');
+ const resolved={...target,custom_css:css};
+ const err=themeProblem(resolved,p,styleText,styleActive,bodyColor);if(err)throw Error(err);
+ return resolved;
+}
