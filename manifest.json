@@ -1,0 +1,15 @@
+{
+  "display_name": "港島日月 / HK Day & Night",
+  "loading_order": 100,
+  "requires": [],
+  "optional": [],
+  "dependencies": [
+    "regex"
+  ],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "HK Day & Night",
+  "version": "0.1.2",
+  "auto_update": false,
+  "minimum_client_version": "1.19.0"
+}
