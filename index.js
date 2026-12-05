@@ -1,5 +1,8 @@
 import { isGenerating, messageFormatting, addCopyToCodeBlocks, isChatSaving, getRequestHeaders } from '../../../../script.js';
 import { needsRefresh, viewportTarget } from './viewport.js';
+import { encodeStyleTags, decodeStyleTags } from '../../../chats.js';
+import { applyStylePins } from '../../../power-user.js';
+import { makeSharedStyles, modeFor } from './shared-styles.js';
 import { getScriptsByType, saveScriptsByType, SCRIPT_TYPES, isScopedScriptsAllowed } from '../../../extensions/regex/engine.js';
 import { fits, plan, rebindPlan, tags } from './plan.js';
 import { normalizeCss, colorProblem, themeProblem, resolveAppliedTheme, colorMap, cleanLocalTheme, chooseThemeSource } from './theme.js';
@@ -14,6 +17,8 @@ function bootstrap(){
  const themeNow=()=>power().theme;
  const typeOf=scope=>scope==='scoped'?SCRIPT_TYPES.SCOPED:SCRIPT_TYPES.GLOBAL;
  const scripts=scope=>getScriptsByType(typeOf(scope),{allowedOnly:false});
+ const shared=makeSharedStyles({ctx,avatar,scripts,encode:encodeStyleTags,decode:decodeStyleTags});
+ function syncShared(){const b=config().binding;if(!b||b.avatar!==avatar()){shared.clear();return;}const m=modeFor(scripts(b.scope),b);if(m)shared.install(b,m);else shared.clear();}
  let busy=false,stamp,settingsBtn,dialog,lastSwitchToast;
  function say(msg,kind='info'){if(window.toastr?.[kind])window.toastr[kind](msg,'港島日月');else console.log('[港島日月]',msg);}
  function chatBusy(){return isGenerating()||isChatSaving||$('#curEditTextarea').length>0||$('#dialogue_del_mes_ok').is(':visible');}
@@ -80,7 +85,7 @@ function bootstrap(){
    const rows=[...chatEl.querySelectorAll('.mes[mesid]')];
    const anchor=rows.find(row=>row.getBoundingClientRect().bottom>root.top&&row.getBoundingClientRect().top<root.bottom);
    // Preserve a visible text/section landmark where possible; fall back to message offset.
-   const selector='p,h1,h2,h3,h4,details,blockquote,.ljth,.ljhk';
+   const selector='p,h1,h2,h3,h4,details,blockquote,.ljth,.ljhk,.custom-ljth,.custom-ljhk';
    const landmarks=anchor?[...anchor.querySelectorAll('.mes_text :is('+selector+')')]:[];
    const mark=landmarks.find(node=>{const r=node.getBoundingClientRect();return r.top>=root.top-3&&r.top<root.bottom&&r.height>0;});
    const markText=mark?.textContent?.trim().slice(0,80),markTag=mark?.tagName;
@@ -88,6 +93,9 @@ function bootstrap(){
    chatEl.style.setProperty('scroll-behavior','auto','important');chatEl.style.setProperty('overflow-anchor','none','important');
    view={oldTop,atTop:oldTop<=2,atBottom:oldMax>2&&oldMax-oldTop<=12,anchor,anchorOffset:anchor?anchor.getBoundingClientRect().top-root.top:NaN,markText,markTag,markOffset:mark?mark.getBoundingClientRect().top-root.top:NaN};
    refreshRows=rows.filter(row=>{const id=Number(row.getAttribute('mesid'));return Number.isInteger(id)&&id>=0&&row.querySelector('.mes_text')&&needsRefresh(ctx().chat[id],tags);});
+   // Cache positions once, prioritize rows visible in or near the viewport.
+   const distances=new Map(refreshRows.map(row=>{const r=row.getBoundingClientRect();return [row,Math.max(root.top-r.bottom,r.top-root.bottom,0)];}));
+   refreshRows.sort((a,b)=>distances.get(a)-distances.get(b));
    let userMoved=false,released=false;
    const stop=()=>{userMoved=true;releaseView();};
    const events=['touchstart','wheel','pointerdown','keydown'];
@@ -102,11 +110,13 @@ function bootstrap(){
     chatEl.scrollTop=viewportTarget({...v,anchorOffset:offset,newAnchorTop:anchorNode?.getBoundingClientRect().top,currentTop:chatEl.scrollTop,viewportTop:root.top,maxScroll:Math.max(0,chatEl.scrollHeight-chatEl.clientHeight)});
    };
   }
-  function redraw(){
+  async function redraw({rollback=false}={}){
    if(!sameChat()||isGenerating())return;
    // Use the same sanitizer options as the host's getMessageTextHTML, but retain
    // the message wrapper, st-mate toolbar, avatar, attachments and scroll geometry.
+   let batchStart=performance.now(),batchCount=0;
    for(const row of refreshRows){
+    if(!sameChat()||isGenerating()){if(rollback)return;throw Error('聊天已变化，停止刷新');}
     if(!row.isConnected)continue;
     const id=Number(row.getAttribute('mesid')),message=ctx().chat[id],body=row.querySelector('.mes_text');
     if(!message||!body)continue;
@@ -118,8 +128,10 @@ function bootstrap(){
     [...body.querySelectorAll('details')].forEach((x,i)=>{if(i<details.length)x.open=details[i];});
     for(const radio of body.querySelectorAll('input[type="radio"]'))if(radio.value&&checked.includes(radio.value))radio.checked=true;
     addCopyToCodeBlocks(body);
+    batchCount++;
+    if(batchCount>=3||performance.now()-batchStart>=12){restoreView();await new Promise(resolve=>requestAnimationFrame(resolve));batchCount=0;batchStart=performance.now();}
    }
-   restoreView();
+   shared.purge();restoreView();
   }
   const settleView=()=>new Promise(resolve=>requestAnimationFrame(()=>{restoreView();requestAnimationFrame(()=>{restoreView();resolve();});}));
   let old,next,oldTarget,themeTouched=false,regexTouched=false;
@@ -140,7 +152,11 @@ function bootstrap(){
    regexTouched=true;
    const persist=saveScriptsByType(next,typeOf(b.scope));
    try{
-    verifyRegex(b.scope,next);syncCheckboxes(next);redraw();
+    verifyRegex(b.scope,next);syncCheckboxes(next);
+    shared.install(b,mode);
+    // Refresh the host's first-message style pins, including when sharing is unavailable.
+    applyStylePins();shared.purge();
+    await redraw();
    }finally{await persist;}
    guard();verifyRegex(b.scope,next);
    await settleView();guard();
@@ -157,7 +173,7 @@ function bootstrap(){
     else failures.push('原角色正则（角色已切换）');
    }
    if(themeTouched){try{dispatchTheme(oldTheme);if(themeNow()!==oldTheme)throw Error('原主题未恢复');applyKnownColors(oldSnapshot);if(typeof oldCSS==='string'&&(normalizeCss(power().custom_css)!==normalizeCss(oldCSS)||normalizeCss($el('#custom-style')?.textContent)!==normalizeCss(oldCSS)))dispatchCSS(oldCSS);if(normalizeCss(power().custom_css)!==normalizeCss(oldCSS)||normalizeCss($el('#custom-style')?.textContent)!==normalizeCss(oldCSS))throw Error('原 CSS 未恢复');if(oldTarget&&colorProblem(oldTarget,power()))throw Error('原主题颜色未恢复');}catch(err){console.error('[港島日月] theme rollback',err);failures.push('主题');}}
-   if(regexTouched){try{redraw();}catch(err){console.error('[港島日月] redraw rollback',err);failures.push('聊天显示');}}
+   if(regexTouched){try{syncShared();applyStylePins();await redraw({rollback:true});}catch(err){console.error('[港島日月] redraw rollback',err);failures.push('聊天显示');}}
    if(themeTouched||regexTouched)ctx().saveSettingsDebounced();
    if(failures.length)say('恢复未完全成功，请手动核对：'+failures.join('、'),'error');
    throw e;
@@ -202,6 +218,6 @@ function bootstrap(){
   const form=$el('#send_form');if(form&&!form.contains(stamp)){stamp=document.createElement('button');stamp.type='button';stamp.id='hkd-switch-stamp';let timer,held=false;stamp.addEventListener('pointerdown',e=>{if(e.button!==0)return;held=false;clearTimeout(timer);timer=setTimeout(()=>{held=true;openSettings();},550);});stamp.addEventListener('contextmenu',e=>{e.preventDefault();e.stopPropagation();clearTimeout(timer);held=true;openSettings();});for(const e of ['pointerup','pointercancel','pointerleave'])stamp.addEventListener(e,()=>clearTimeout(timer));stamp.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();if(!held)switchMode();held=false;});form.append(stamp);}
   const parent=$el('#extensions_settings2')??$el('#extensions_settings');if(parent&&!parent.contains(settingsBtn)){settingsBtn=document.createElement('button');settingsBtn.type='button';settingsBtn.id='hkd-settings-button';settingsBtn.className='menu_button';settingsBtn.textContent='港島日月 · 修改／重新绑定';settingsBtn.onclick=openSettings;parent.append(settingsBtn);}update();
  }
- $(()=>{mount();let pending=false;new MutationObserver(()=>{if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;if(!$el('#hkd-switch-stamp')||!$el('#hkd-settings-button'))mount();});}).observe(document.body,{childList:true,subtree:true});for(const key of ['CHAT_CHANGED','GENERATION_STARTED','GENERATION_ENDED','GENERATION_STOPPED','APP_READY']){const e=ctx().eventTypes[key];if(e)ctx().eventSource.on(e,()=>{mount();setTimeout(update,100);});}$(document).on('change','#themes',update);});
+ $(()=>{mount();const formatter=ctx().messageFormatter;if(formatter?.addHook){formatter.addHook(shared.hook,{stage:formatter.stage.AFTER_REGEX,order:formatter.order.LATEST});}syncShared();let pending=false;new MutationObserver(()=>{if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;if(!$el('#hkd-switch-stamp')||!$el('#hkd-settings-button'))mount();});}).observe(document.body,{childList:true,subtree:true});for(const key of ['CHAT_CHANGED','GENERATION_STARTED','GENERATION_ENDED','GENERATION_STOPPED','APP_READY']){const e=ctx().eventTypes[key];if(e)ctx().eventSource.on(e,()=>{mount();if(key==='CHAT_CHANGED'||key==='APP_READY')syncShared();setTimeout(update,100);});}$(document).on('change','#themes',update);});
 }
 bootstrap();
