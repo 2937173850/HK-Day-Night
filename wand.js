@@ -22,6 +22,5 @@ export function ensureWandEntries(doc,menu,actions){
 export function wandState({avatar,enabled,binding,active,lastMode,busy}){
  const showSwitch=!!avatar&&!!binding&&enabled!==false;
  const next=binding?(active===binding.dayTheme?'night':active===binding.nightTheme?'day':lastMode==='night'?'night':'day'):null;
- const target=next==='day'?binding?.dayTheme:next==='night'?binding?.nightTheme:null;
- return {showSwitch,showSettings:true,disabled:!!busy||!avatar,switchLabel:target?'切换美化 · '+target:'切换美化',settingsLabel:binding?'港島日月 · 修改／重新绑定':'港島日月 · 绑定两套美化'};
+ return {showSwitch,showSettings:true,disabled:!!busy||!avatar,switchLabel:next?'切换美化 · 主题 '+(next==='day'?'1':'2'):'切换美化',settingsLabel:'港島日月 · 修改'};
 }
