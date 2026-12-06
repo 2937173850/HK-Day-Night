@@ -11,8 +11,4 @@ export function putProfile(config,profile){
  const existing=profiles(config);
  return [...existing.filter(x=>x?.binding?.avatar!==profile.binding.avatar),profile];
 }
-export function nextMode(binding,active,lastMode){
- if(active===binding.dayTheme)return 'night';
- if(active===binding.nightTheme)return 'day';
- return lastMode==='night'?'night':'day';
-}
+export { nextMode } from './slots.js';

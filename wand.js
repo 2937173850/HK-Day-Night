@@ -1,3 +1,4 @@
+import { themeSlots, nextMode } from './slots.js';
 export function ensureWandEntries(doc,menu,actions){
  if(!menu?.isConnected)return null;
  const id='hkd-wand-container';
@@ -20,7 +21,7 @@ export function ensureWandEntries(doc,menu,actions){
  return result;
 }
 export function wandState({avatar,enabled,binding,active,lastMode,busy}){
- const showSwitch=!!avatar&&!!binding&&enabled!==false;
- const next=binding?(active===binding.dayTheme?'night':active===binding.nightTheme?'day':lastMode==='night'?'night':'day'):null;
- return {showSwitch,showSettings:true,disabled:!!busy||!avatar,switchLabel:next?'切换美化 · 主题 '+(next==='day'?'1':'2'):'切换美化',settingsLabel:'港島日月 · 修改'};
+ const slots=themeSlots(binding),next=nextMode(binding,active,lastMode);
+ const number=slots.findIndex(s=>s.id===next)+1;
+ return {showSwitch:!!avatar&&slots.length>1&&enabled!==false,showSettings:true,disabled:!!busy||!avatar,switchLabel:number?'切换美化 · 主题 '+number:'切换美化',settingsLabel:'港島日月 · 修改'};
 }

@@ -1,13 +1,10 @@
+import { themeSlots } from './slots.js';
 import { fits } from './plan.js';
 import { needsRefresh } from './viewport.js';
-export function regexGroups(b){
- if(b?.regexGroups&&typeof b.regexGroups==='object')return {day:Array.isArray(b.regexGroups.day)?b.regexGroups.day.map(r=>({...r})):[],night:Array.isArray(b.regexGroups.night)?b.regexGroups.night.map(r=>({...r})):[]};
- const scope=b?.scope;
- return ['global','scoped'].includes(scope)?{day:(b.day??[]).map(id=>({scope,id})),night:(b.night??[]).map(id=>({scope,id}))}:{day:[],night:[]};
-}
+export function regexGroups(b){return Object.fromEntries(themeSlots(b).map(s=>[s.id,s.regex]));}
 export function refKey(r){return JSON.stringify([r.scope,r.id]);}
 export function validateGroups(groups,lists,allowScoped){
- for(const mode of ['day','night']){
+ for(const mode of Object.keys(groups)){
   const seen=new Set();
   for(const r of groups[mode]){
    if(!r||!['global','scoped'].includes(r.scope)||typeof r.id!=='string'||!r.id)throw Error('正则绑定无效，请删除后重新选择');
@@ -18,8 +15,8 @@ export function validateGroups(groups,lists,allowScoped){
  }
 }
 export function planGroups(groups,lists,mode){
- if(!['day','night'].includes(mode))throw Error('未知模式');
- const all=new Set([...groups.day,...groups.night].map(refKey)),wanted=new Set(groups[mode].map(refKey));
+ if(!Object.hasOwn(groups,mode))throw Error('未知主题组');
+ const all=new Set(Object.values(groups).flat().map(refKey)),wanted=new Set(groups[mode].map(refKey));
  return ['scoped','global'].map(scope=>{
   const old=lists[scope]??[],changed=[];
   const next=old.map(s=>{const key=refKey({scope,id:s.id});if(!all.has(key)||!!s.disabled===!wanted.has(key))return s;
@@ -28,7 +25,7 @@ export function planGroups(groups,lists,mode){
  }).filter(p=>p.changed.length);
 }
 export function legacyAdapter(b,lists){
- if(!b)return null;const g=regexGroups(b),all=[...g.day,...g.night];
+ if(!b)return null;const slots=themeSlots(b);if(slots.length!==2)return null;const g={day:slots[0].regex,night:slots[1].regex},all=[...g.day,...g.night];
  if(g.day.length!==4||g.night.length!==4||new Set(all.map(refKey)).size!==8||!all.every(r=>r.scope===all[0].scope))return null;
  const scope=all[0].scope,ordered={day:[],night:[]};
  for(const m of ['day','night'])for(let i=0;i<4;i++){
@@ -36,7 +33,7 @@ export function legacyAdapter(b,lists){
   if(found.length!==1)return null;ordered[m].push(found[0].id);
  }
  if(new Set([...ordered.day,...ordered.night]).size!==8)return null;
- return {avatar:b.avatar,scope,...ordered};
+ return {avatar:b.avatar,scope,...ordered,modeIds:{day:slots[0].id,night:slots[1].id}};
 }
 export function refreshSpec(plans,legacy,previousLegacy,saveBinding){
  const changed=plans.flatMap(p=>p.changed).filter(s=>s.markdownOnly);
