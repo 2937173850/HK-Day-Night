@@ -135,7 +135,7 @@ function bootstrap(){
   if(!wand?.root?.isConnected)return;
   const state=wandState({avatar:char,enabled:profile?.enabled,binding:profile?.binding,active,lastMode:profile?.lastMode,busy:disabled});
   function setRow(row,label,visible,disabled){
-   const text=row.querySelector('.hkd-wand-label');if(text&&text.textContent!==label)text.textContent=label;
+   const text=row.querySelector('.hkd-wand-label');if(text&&text.textContent!==label)text.textContent=label;if(row.title!==label)row.title=label;
    const display=visible?'flex':'none';if(row.style.getPropertyValue('display')!==display)row.style.setProperty('display',display,'important');
    const attr=String(!!disabled);if(row.getAttribute('aria-disabled')!==attr)row.setAttribute('aria-disabled',attr);
    row.tabIndex=visible&&!disabled?0:-1;
@@ -279,7 +279,7 @@ function bootstrap(){
  async function switchMode(requestedId){if(blocked()){say('请等生成、保存或编辑结束再切换','warning');return;}const profile=currentProfile(),b=profile?.binding;if(!b){openSettings();return;}try{validBinding(b);}catch(e){say(e.message,'warning');openSettings();return;}const mode=typeof requestedId==='string'?requestedId:nextMode(b,themeNow(),profile?.lastMode);if(!themeSlots(b).some(s=>s.id===mode)){say('目标主题已不存在，请重新打开列表','warning');return;}try{await applyBinding(b,mode);if(lastSwitchToast)window.toastr?.clear?.(lastSwitchToast);lastSwitchToast=window.toastr?.success?.(themeSlots(b).find(s=>s.id===mode)?.theme??'已切换','港島日月',{timeOut:850,extendedTimeOut:0,showDuration:80,hideDuration:100});}catch(e){say('切换未完成：'+e.message,'error');}}
  function field(parent,label,options,value){const wrap=document.createElement('label');wrap.textContent=label;const select=document.createElement('select');select.add(new Option('请选择',''));for(const [v,t] of options)select.add(new Option(t,v));select.value=value??'';wrap.append(select);parent.append(wrap);return select;}
  function openSettings(){
-  if(busy)return;sidebar.close();if(!avatar()){say('先打开任意角色的私聊','warning');return;}if(dialog?.open)return;themeReader.clear();dialog?.remove();dialog=document.createElement('dialog');dialog.id='hkd-binding-dialog';const title=document.createElement('h3');title.textContent='港島日月 / 绑定设置';dialog.append(title);const hint=document.createElement('p');hint.textContent='每张角色卡独立保存多套主题，每组可绑定任意全局或局部正则。魔法棒按编号循环切换；可启用迷你侧栏直接选择任意主题。切卡不会自动切换。';dialog.append(hint);
+  if(busy)return;sidebar.close();if(!avatar()){say('先打开任意角色的私聊','warning');return;}if(dialog?.open)return;themeReader.clear();dialog?.remove();dialog=document.createElement('dialog');dialog.id='hkd-binding-dialog';const title=document.createElement('h3');title.textContent='港島日月 / 绑定设置';dialog.append(title);const hint=document.createElement('p');hint.textContent='每张角色卡独立保存多套主题，每组可绑定任意全局或局部正则。魔法棒按主题组顺序循环切换；可启用迷你侧栏直接选择任意主题，长按侧栏标签可移动。切卡不会自动切换。';dialog.append(hint);
   const profile=currentProfile(),b=profile?.binding??{},selectedAvatar=avatar(),opts=themes().map(x=>[x,x]);
   const who=document.createElement('p');who.textContent='当前角色：'+(ctx().characters[ctx().characterId]?.name??selectedAvatar);dialog.append(who);
   const draft=themeSlots(b);
@@ -294,7 +294,7 @@ function bootstrap(){
   dialog.append(themeSection);
   const localSection=document.createElement('section');
   const localTitle=document.createElement('h4');localTitle.textContent='共享主题缓存（可选兼容）';localSection.append(localTitle);
-  const localHint=document.createElement('p');localHint.textContent='默认使用酒馆已导入主题。原生 CSS 未切换时，可在对应主题组内选择 JSON，或在这里管理共享缓存。同名文件更新后供所有角色使用，仅保存在酒馆设置，不上传 GitHub。';localSection.append(localHint);
+  const localHint=document.createElement('p');localHint.textContent='仅用于已导入酒馆的主题：若原生切换未应用 CSS，可选择对应原始 JSON 作为兼容备份。不支持直接使用未导入的主题。已有缓存无需重复选择；同名文件更新后供所有角色使用，仅保存在酒馆设置，不上传 GitHub。';localSection.append(localHint);
   function refreshGroupCache(slot){
    const ui=groupUI.get(slot.id);if(!ui)return;
    const saved=cache().some(t=>t.name===slot.theme);
@@ -338,7 +338,7 @@ function bootstrap(){
    const card=document.createElement('div');card.className='hkd-regex-group hkd-theme-group';
    const header=document.createElement('div');header.className='hkd-theme-heading';
    const heading=document.createElement('h4'),remove=document.createElement('button');remove.type='button';remove.textContent='删除主题组';header.append(heading,remove);card.append(header);
-   const aliasWrap=document.createElement('label');aliasWrap.textContent='自定义简称（可选）';
+   const aliasWrap=document.createElement('label');aliasWrap.textContent='自定义名称（可选，留空使用默认编号）';
    const alias=document.createElement('input');alias.type='text';alias.maxLength=48;alias.placeholder='例如：日常、夜读、跑剧情';alias.className='hkd-slot-alias';alias.value=slot.alias??'';aliasWrap.append(alias);card.append(aliasWrap);
    alias.oninput=()=>{slot.alias=cleanAlias(alias.value);refreshNumbers();};alias.onblur=()=>{alias.value=slot.alias??'';};
    const select=field(card,'全局美化',opts,slot.theme);
@@ -349,7 +349,7 @@ function bootstrap(){
    picker.onchange=()=>{add.disabled=!picker.value;};
    add.onclick=()=>{if(busy||saving||!picker.value)return;const [scope,id]=JSON.parse(picker.value);if(scope==='scoped'&&!scopedAllowed()){say('请先在酒馆允许该角色的局部正则','warning');return;}slot.regex.push({scope,id});renderRegex(slot);};
    pickerRow.append(picker,add);regex.append(rows,pickerRow);card.append(regex);
-   const local=document.createElement('details'),localSummary=document.createElement('summary');localSummary.textContent='本地 JSON（可选）';local.append(localSummary);
+   const local=document.createElement('details'),localSummary=document.createElement('summary');localSummary.textContent='兼容备份 JSON（可选）';local.append(localSummary);
    const file=document.createElement('input');file.type='file';file.accept='.json,application/json';file.className='hkd-local-file';const status=document.createElement('small');local.append(file,status);card.append(local);
    groupUI.set(slot.id,{card,heading,remove,select,rows,picker,add,regexSummary,file,status});
    select.onchange=()=>{slot.theme=select.value;file.value='';refreshGroupCache(slot);refreshNumbers();};
@@ -404,7 +404,7 @@ function bootstrap(){
   mode=field(dialog,'保存后使用',draft.map((s,i)=>[s.id,slotLabel(s,i)+(s.theme?' — '+s.theme:'')]),selectedMode(draft,themeNow(),profile?.lastMode));
   refreshNumbers();
   const enabled=document.createElement('label'),box=document.createElement('input');box.type='checkbox';box.checked=profile?.enabled!==false;enabled.append(box,' 在魔法棒中显示快捷切换入口');dialog.append(enabled);
-  const sidebarLabel=document.createElement('label'),sidebarBox=document.createElement('input');sidebarBox.type='checkbox';sidebarBox.checked=profile?.sidebarEnabled===true;sidebarLabel.append(sidebarBox,' 显示迷你主题侧栏（直接选择任意主题）');dialog.append(sidebarLabel);
+  const sidebarLabel=document.createElement('label'),sidebarBox=document.createElement('input');sidebarBox.type='checkbox';sidebarBox.checked=profile?.sidebarEnabled===true;sidebarLabel.append(sidebarBox,' 显示迷你主题侧栏（短按展开，长按移动）');dialog.append(sidebarLabel);
   const buttons=document.createElement('div');buttons.className='hkd-buttons';const close=document.createElement('button');close.type='button';close.textContent='取消';close.onclick=()=>dialog.close();const save=document.createElement('button');save.type='button';save.textContent='保存並應用';
   dialog.addEventListener('cancel',e=>{if(saving||busy)e.preventDefault();});
   save.onclick=async()=>{

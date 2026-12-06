@@ -1,4 +1,4 @@
-import { themeSlots, nextMode } from './slots.js';
+import { themeSlots, nextMode, slotLabel } from './slots.js';
 export function ensureWandEntries(doc,menu,actions){
  if(!menu?.isConnected)return null;
  const id='hkd-wand-container';
@@ -23,5 +23,5 @@ export function ensureWandEntries(doc,menu,actions){
 export function wandState({avatar,enabled,binding,active,lastMode,busy}){
  const slots=themeSlots(binding),next=nextMode(binding,active,lastMode);
  const number=slots.findIndex(s=>s.id===next)+1;
- return {showSwitch:!!avatar&&slots.length>1&&enabled!==false,showSettings:true,disabled:!!busy||!avatar,switchLabel:number?'切换美化 · 主题 '+number:'切换美化',settingsLabel:'港島日月 · 修改'};
+ return {showSwitch:!!avatar&&slots.length>1&&enabled!==false,showSettings:true,disabled:!!busy||!avatar,switchLabel:number?'切换美化 · '+slotLabel(slots[number-1],number-1):'切换美化',settingsLabel:'港島日月 · 修改'};
 }

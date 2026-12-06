@@ -17,3 +17,5 @@ html body[data-hkd-hide-legacy-stamp] #send_form::before{background-image:linear
 #hkd-binding-dialog .hkd-theme-heading{display:flex;align-items:center;justify-content:space-between;gap:6px}#hkd-binding-dialog .hkd-theme-heading button{flex:none;padding:4px 7px}#hkd-binding-dialog .hkd-theme-group details{margin:8px 0;padding:6px;border:1px solid #758e9f55;border-radius:3px}#hkd-binding-dialog .hkd-theme-group summary{cursor:pointer;color:#c1a479!important}#hkd-binding-dialog .hkd-add-theme{width:100%}
 
 #hkd-binding-dialog .hkd-slot-alias{box-sizing:border-box;display:block;width:100%;max-width:100%;padding:6px;background:#111c29!important;color:#dfe8f1!important;border:1px solid #758e9f}#hkd-binding-dialog .hkd-theme-heading h4{min-width:0;overflow-wrap:anywhere}
+
+#extensionsMenu #hkd-wand-container .hkd-wand-label{display:block;max-width:min(58vw,260px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;overflow-wrap:normal}
