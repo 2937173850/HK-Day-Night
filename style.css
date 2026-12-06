@@ -15,3 +15,6 @@
 
 #send_form #hkd-switch-stamp:is([data-design="adaptive"],[data-design="adaptive-fallback"]){font-size:var(--hkd-peer-size,16px)!important;color:var(--hkd-peer-color,var(--SmartThemeBodyColor,currentColor))!important}
 #send_form #hkd-switch-stamp .hkd-adaptive-icon{display:block!important;width:.9em!important;height:.9em!important;max-width:100%!important;max-height:100%!important;flex:none!important;pointer-events:none!important;overflow:visible!important}
+
+/* Keep an accessible hit target; automatic fallback handles hidden or clipped composer controls. */
+#send_form #hkd-switch-stamp:is([data-design="adaptive"],[data-design="adaptive-fallback"]){opacity:1!important}

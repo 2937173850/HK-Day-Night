@@ -1,6 +1,7 @@
 import { isGenerating, messageFormatting, addCopyToCodeBlocks, isChatSaving, getRequestHeaders } from '../../../../script.js';
 import { needsRefresh, viewportTarget } from './viewport.js';
 import { ensureSettingsButton } from './mount.js';
+import { controlUsable, parseRgb, luminance } from './controls.js';
 import { profiles, getProfile, putProfile, nextMode } from './profiles.js';
 import { mergeCache, getCache, withoutCache, referencingProfiles } from './cache.js';
 import { encodeStyleTags, decodeStyleTags } from '../../../chats.js';
@@ -32,7 +33,8 @@ function bootstrap(){
  const scripts=scope=>getScriptsByType(typeOf(scope),{allowedOnly:false});
  const shared=makeSharedStyles({ctx,avatar,scripts,encode:encodeStyleTags,decode:decodeStyleTags});
  function syncShared(){const b=currentProfile()?.binding;if(!b||b.scope==='none'){shared.clear();return;}const m=modeFor(scripts(b.scope),b);if(m)shared.install(b,m);else shared.clear();}
- let busy=false,stamp,settingsBtn,dialog,lastSwitchToast;
+ let busy=false,stamp,settingsBtn,dialog,lastSwitchToast,floatingHost,floatingButton;
+ let controlFrame=0,controlTimers=[];
  function say(msg,kind='info'){if(window.toastr?.[kind])window.toastr[kind](msg,'港島日月');else console.log('[港島日月]',msg);}
  function chatBusy(){return isGenerating()||isChatSaving||$('#curEditTextarea').length>0||$('#dialogue_del_mes_ok').is(':visible');}
  function blocked(){return busy||chatBusy();}
@@ -102,22 +104,61 @@ function bootstrap(){
   }
   return resolveAppliedTheme(target,before,power(),...styleState());
  }
- function update(){if(!stamp)return;const profile=currentProfile(),b=profile?.binding;const mode=b&&themeNow()===b.nightTheme?'night':b&&themeNow()===b.dayTheme?'day':profile?.lastMode==='night'?'night':'day';stamp.dataset.mode=mode;
-  const harbour=isHarbourTheme(themeNow()),form=$el('#send_form'),left=form?.querySelector('#leftSendForm');
-  const destination=harbour?form:(left??form);
+ function wireControl(button){
+  let timer,held=false;
+  button.addEventListener('pointerdown',e=>{if(e.button!==0)return;held=false;clearTimeout(timer);timer=setTimeout(()=>{held=true;openSettings();},550);});
+  button.addEventListener('contextmenu',e=>{e.preventDefault();e.stopPropagation();clearTimeout(timer);held=true;openSettings();});
+  for(const e of ['pointerup','pointercancel','pointerleave'])button.addEventListener(e,()=>clearTimeout(timer));
+  button.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();if(!held)switchMode();held=false;});
+ }
+ function drawArrow(button){
+  if(button.querySelector('.hkd-adaptive-icon'))return;
+  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
+  svg.setAttribute('class','hkd-adaptive-icon');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');
+  path.setAttribute('d','M4 7h15m-4-4 4 4-4 4M20 17H5m4-4-4 4 4 4');
+  path.setAttribute('fill','none');path.setAttribute('stroke','currentColor');path.setAttribute('stroke-width','2.4');path.setAttribute('stroke-linecap','round');path.setAttribute('stroke-linejoin','round');
+  svg.append(path);button.replaceChildren(svg);
+ }
+ function setFloating(show,form,label,mode,harbour){
+  if(!show){if(floatingHost)floatingHost.style.setProperty('display','none','important');return;}
+  if(!floatingHost?.isConnected){
+   floatingHost?.remove();for(const old of document.querySelectorAll('hkd-floating-control'))old.remove();
+   floatingHost=document.createElement('hkd-floating-control');
+   const shadow=floatingHost.attachShadow({mode:'open'}),style=document.createElement('style');
+   style.textContent=':host{all:initial}button{all:unset;box-sizing:border-box;width:34px;height:34px;display:grid;place-items:center;border-radius:9px;border:1px solid var(--hkd-edge);background:var(--hkd-bg);color:var(--hkd-fg);box-shadow:0 2px 7px #0003;font:19px/1 system-ui,sans-serif;cursor:pointer;touch-action:manipulation;user-select:none;-webkit-touch-callout:none;-webkit-user-select:none}button:focus-visible{outline:2px solid var(--hkd-fg);outline-offset:2px}button:disabled{opacity:.55;cursor:wait}svg{display:block;width:18px;height:18px;pointer-events:none}';
+   floatingButton=document.createElement('button');floatingButton.type='button';wireControl(floatingButton);
+   shadow.append(style,floatingButton);document.body.append(floatingHost);
+  }
+  const base=parseRgb(getComputedStyle(document.documentElement).getPropertyValue('--SmartThemeBlurTintColor').trim());
+  const dark=base&&base[3]>.5?luminance(base)<.28:matchMedia('(prefers-color-scheme: dark)').matches;
+  const values={position:'fixed',display:'block',width:'34px',height:'34px',left:'12px',right:'auto',top:'auto',margin:'0',padding:'0',border:'0',background:'transparent',opacity:'1',visibility:'visible',transform:'none','pointer-events':'auto','z-index':'10000','--hkd-bg':dark?'#242b30':'#f5f7f8','--hkd-fg':dark?'#f5f7f9':'#20262b','--hkd-edge':dark?'#a7b0b7':'#7d878e'};
+  const r=form?.getBoundingClientRect(),vh=window.innerHeight;
+  // Above the composer, never on the send button; keep it on-screen with the keyboard.
+  values.bottom=Math.max(12,Math.min(vh-46,r&&r.top>0&&r.top<vh?vh-r.top+8:64))+'px';
+  if(r&&r.width>0)values.left=Math.max(8,Math.min(window.innerWidth-42,r.left+8))+'px';
+  for(const [k,v] of Object.entries(values))floatingHost.style.setProperty(k,v,'important');
+  if(harbour){const glyph=mode==='night'?'☾':'☀';if(floatingButton.textContent!==glyph||floatingButton.querySelector('svg'))floatingButton.textContent=glyph;}else drawArrow(floatingButton);
+  floatingButton.title=label;floatingButton.setAttribute('aria-label',label);floatingButton.disabled=busy||isGenerating();
+ }
+ function update(){
+  if(!stamp)return;
+  const profile=currentProfile(),b=profile?.binding,active=$el('#themes')?.value||themeNow();
+  const harbour=isHarbourTheme(active);
+  const mode=harbour?(/港島夜遊/.test(active)?'night':'day'):b&&active===b.nightTheme?'night':b&&active===b.dayTheme?'day':profile?.lastMode==='night'?'night':'day';
+  stamp.dataset.mode=mode;
+  const form=$el('#send_form'),left=form?.querySelector('#leftSendForm'),destination=harbour?form:(left??form);
   const design=harbour?'harbour':left?'adaptive':'adaptive-fallback';
   if(stamp.dataset.design!==design)stamp.dataset.design=design;
   if(destination&&stamp.parentElement!==destination)destination.append(stamp);
+  const label=b?'切换主题 A/B（长按修改绑定）':'为当前角色绑定两套主题';
+  stamp.title=label;stamp.setAttribute('aria-label',label);stamp.disabled=busy||isGenerating();
+  const enabled=!!avatar()&&profile?.enabled!==false;
+  stamp.hidden=!enabled;stamp.style.removeProperty('display');
+  if(!enabled){setFloating(false);return;}
   if(harbour){
    const glyph=b?(mode==='night'?'☾':'☀'):'⇄';if(stamp.textContent!==glyph||stamp.querySelector('svg'))stamp.textContent=glyph;
   }else{
-   if(!stamp.querySelector('.hkd-adaptive-icon')){
-    const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
-    svg.setAttribute('class','hkd-adaptive-icon');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');
-    path.setAttribute('d','M4 7h15m-4-4 4 4-4 4M20 17H5m4-4-4 4 4 4');
-    path.setAttribute('fill','none');path.setAttribute('stroke','currentColor');path.setAttribute('stroke-width','2.4');path.setAttribute('stroke-linecap','round');path.setAttribute('stroke-linejoin','round');
-    svg.append(path);stamp.replaceChildren(svg);
-   }
+   drawArrow(stamp);
    const peer=left?.querySelector('#options_button');
    const iconSize=peer?parseFloat(getComputedStyle(peer,'::before').fontSize):NaN;
    const normalSize=peer?parseFloat(getComputedStyle(peer).fontSize):NaN;
@@ -126,7 +167,18 @@ function bootstrap(){
    else stamp.style.removeProperty('--hkd-peer-size');
    if(peer)stamp.style.setProperty('--hkd-peer-color',getComputedStyle(peer).color);else stamp.style.removeProperty('--hkd-peer-color');
   }
-  stamp.title=stamp.ariaLabel=b?'切换主题 A/B（长按修改绑定）':'为当前角色绑定两套主题';stamp.disabled=busy||isGenerating();stamp.hidden=!avatar()||profile?.enabled===false;}
+  // A theme can hide the toolbar, SVG or whole composer, even with !important.
+  // Probe the actual rendered node; only show one usable entry.
+  const usable=controlUsable(stamp,harbour?stamp:stamp.querySelector('svg'));
+  if(!usable){stamp.hidden=true;stamp.style.setProperty('display','none','important');}
+  setFloating(!usable,form,label,mode,harbour);
+ }
+ function scheduleControlRefresh(){
+  if(controlFrame)cancelAnimationFrame(controlFrame);
+  for(const t of controlTimers)clearTimeout(t);
+  controlFrame=requestAnimationFrame(()=>{controlFrame=0;update();});
+  controlTimers=[100,350,800].map(ms=>setTimeout(update,ms));
+ }
  function syncCheckboxes(arr){for(const s of arr){const row=document.getElementById(s.id);const input=row?.querySelector('.disable_regex');if(input)input.checked=!!s.disabled;}}
  function verifyRegex(scope,next){const current=scripts(scope);if(current.length!==next.length||next.some(s=>{const found=current.filter(x=>x.id===s.id);return found.length!==1||!!found[0].disabled!==!!s.disabled;}))throw Error('正则保存后的状态不一致');}
  async function applyBinding(b,mode,{previous=null,saveBinding=false,enabled=true,localThemes=cache()}={}){
@@ -239,7 +291,7 @@ function bootstrap(){
    if(themeTouched||regexTouched)ctx().saveSettingsDebounced();
    if(failures.length)say('恢复未完全成功，请手动核对：'+failures.join('、'),'error');
    throw e;
-  }finally{try{restoreView();}finally{releaseView();busy=false;update();}}
+  }finally{try{restoreView();}finally{releaseView();busy=false;update();scheduleControlRefresh();}}
  }
  async function switchMode(){if(blocked()){say('请等生成、保存或编辑结束再切换','warning');return;}const profile=currentProfile(),b=profile?.binding;if(!b){openSettings();return;}try{validBinding(b);}catch(e){say(e.message,'warning');openSettings();return;}const mode=nextMode(b,themeNow(),profile?.lastMode);try{await applyBinding(b,mode);if(lastSwitchToast)window.toastr?.clear?.(lastSwitchToast);lastSwitchToast=window.toastr?.success?.(mode==='night'?b.nightTheme:b.dayTheme,'港島日月',{timeOut:850,extendedTimeOut:0,showDuration:80,hideDuration:100});}catch(e){say('切换未完成：'+e.message,'error');}}
  function field(parent,label,options,value){const wrap=document.createElement('label');wrap.textContent=label;const select=document.createElement('select');select.add(new Option('请选择',''));for(const [v,t] of options)select.add(new Option(t,v));select.value=value??'';wrap.append(select);parent.append(wrap);return select;}
@@ -307,15 +359,21 @@ function bootstrap(){
   const mode=field(dialog,'保存后使用',[['day','主题 A'],['night','主题 B']],themeNow()===b.nightTheme?'night':themeNow()===b.dayTheme?'day':profile?.lastMode==='night'?'night':'day');
   const scope=field(dialog,'正则联动（可选）',[['none','仅切换主题，不管理正则'],['global','黎奖专用：全局正则'],['scoped','黎奖专用：当前角色局部正则']],b.scope??'none');const group=document.createElement('div');dialog.append(group);let fields={};
   function populate(){group.replaceChildren();fields={day:[],night:[]};if(scope.value==='none')return;for(const m of ['day','night']){const h=document.createElement('h4');h.textContent=m==='day'?'日光':'月色';group.append(h);fields[m]=tags.map((t,i)=>{const available=scripts(scope.value).filter(s=>fits(s,i));return field(group,['顶部','卷一','卷二','小剧场'][i],available.map(s=>[s.id,s.scriptName]),b.scope===scope.value?b[m]?.[i]:undefined);});}}
-  scope.addEventListener('change',populate);populate();const enabled=document.createElement('label'),box=document.createElement('input');box.type='checkbox';box.checked=profile?.enabled!==false;enabled.append(box,' 显示邮票切换按钮');dialog.append(enabled);
+  scope.addEventListener('change',populate);populate();const enabled=document.createElement('label'),box=document.createElement('input');box.type='checkbox';box.checked=profile?.enabled!==false;enabled.append(box,' 显示切换按钮（隐藏时自动使用备用入口）');dialog.append(enabled);
   const buttons=document.createElement('div');buttons.className='hkd-buttons';const close=document.createElement('button');close.type='button';close.textContent='取消';close.onclick=()=>dialog.close();const save=document.createElement('button');save.type='button';save.textContent='保存並應用';
   save.onclick=async()=>{if(save.disabled)return;save.disabled=true;close.disabled=true;try{const newB={avatar:selectedAvatar,scope:scope.value,dayTheme:day.value,nightTheme:night.value,day:fields.day.map(s=>s.value),night:fields.night.map(s=>s.value)};validBinding(newB);const previous=currentProfile()?.binding;if(previous?.avatar===newB.avatar&&previous.scope!=='none'&&previous.scope!==newB.scope){const active=scripts(previous.scope).some(x=>[...previous.day,...previous.night].includes(x.id)&&!x.disabled);if(active)throw Error('如需停止或更换正则联动，请先关闭原绑定的启用正则（无需删除）');}const localThemes=await readSelectedLocalThemes();await applyBinding(newB,mode.value,{previous,saveBinding:true,enabled:box.checked,localThemes});dialog.close();say('绑定已保存并应用，旧文件保留','success');}catch(e){say(e.message,'error');}finally{save.disabled=false;close.disabled=false;}};
   buttons.append(close,save);dialog.append(buttons);document.body.append(dialog);dialog.showModal();
  }
  function mount(){
-  const form=$el('#send_form');if(form&&(!stamp||!stamp.isConnected)){for(const old of document.querySelectorAll('[id="hkd-switch-stamp"]'))old.remove();stamp=document.createElement('button');stamp.type='button';stamp.id='hkd-switch-stamp';let timer,held=false;stamp.addEventListener('pointerdown',e=>{if(e.button!==0)return;held=false;clearTimeout(timer);timer=setTimeout(()=>{held=true;openSettings();},550);});stamp.addEventListener('contextmenu',e=>{e.preventDefault();e.stopPropagation();clearTimeout(timer);held=true;openSettings();});for(const e of ['pointerup','pointercancel','pointerleave'])stamp.addEventListener(e,()=>clearTimeout(timer));stamp.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();if(!held)switchMode();held=false;});form.append(stamp);}
+  const form=$el('#send_form');if(form&&(!stamp||!stamp.isConnected)){for(const old of document.querySelectorAll('[id="hkd-switch-stamp"]'))old.remove();stamp=document.createElement('button');stamp.type='button';stamp.id='hkd-switch-stamp';wireControl(stamp);form.append(stamp);}
   const parent=$el('#extensions_settings2')??$el('#extensions_settings');settingsBtn=ensureSettingsButton(document,settingsBtn,parent,openSettings);update();
  }
- $(()=>{if(!Array.isArray(config().themeCache)&&(config().binding||Array.isArray(config().profiles)||Array.isArray(config().localThemes)))storeCache(cache());mount();const formatter=ctx().messageFormatter;if(formatter?.addHook){formatter.addHook(shared.hook,{stage:formatter.stage.AFTER_REGEX,order:formatter.order.LATEST});}syncShared();let pending=false;new MutationObserver(()=>{if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;if(!stamp?.isConnected||!settingsBtn?.isConnected)mount();});}).observe(document.body,{childList:true,subtree:true});for(const key of ['CHAT_CHANGED','GENERATION_STARTED','GENERATION_ENDED','GENERATION_STOPPED','APP_READY']){const e=ctx().eventTypes[key];if(e)ctx().eventSource.on(e,()=>{mount();if(key==='CHAT_CHANGED'||key==='APP_READY')syncShared();setTimeout(update,100);});}$(document).on('change','#themes',update);});
+ $(()=>{if(!Array.isArray(config().themeCache)&&(config().binding||Array.isArray(config().profiles)||Array.isArray(config().localThemes)))storeCache(cache());mount();const formatter=ctx().messageFormatter;if(formatter?.addHook){formatter.addHook(shared.hook,{stage:formatter.stage.AFTER_REGEX,order:formatter.order.LATEST});}syncShared();let pending=false;new MutationObserver(()=>{if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;if(!stamp?.isConnected||!settingsBtn?.isConnected){mount();scheduleControlRefresh();}});}).observe(document.body,{childList:true,subtree:true});for(const key of ['CHAT_CHANGED','GENERATION_STARTED','GENERATION_ENDED','GENERATION_STOPPED','APP_READY']){const e=ctx().eventTypes[key];if(e)ctx().eventSource.on(e,()=>{mount();if(key==='CHAT_CHANGED'||key==='APP_READY')syncShared();scheduleControlRefresh();});}
+  $(document).on('change','#themes',scheduleControlRefresh);
+  document.addEventListener('change',e=>{if(e.target?.id==='themes')scheduleControlRefresh();},true);
+  const styleObserver=new MutationObserver(records=>{if(records.some(r=>r.target.id==='custom-style'||r.target.parentElement?.id==='custom-style'||[...r.addedNodes,...r.removedNodes].some(n=>n.id==='custom-style')))scheduleControlRefresh();});
+  styleObserver.observe(document.head,{childList:true,subtree:true,characterData:true});
+  window.addEventListener('resize',scheduleControlRefresh,{passive:true});window.visualViewport?.addEventListener('resize',scheduleControlRefresh,{passive:true});
+  scheduleControlRefresh();});
 }
 bootstrap();
