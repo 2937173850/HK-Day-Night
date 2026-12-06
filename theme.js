@@ -46,7 +46,6 @@ export function chooseThemeSource(server,local,name){
  return matches[0]??{name};
 }
 
-export function isHarbourTheme(name){return /^(?:港島生活誌|港島夜遊)(?:\s|$|\/)/.test(String(name??''));}
 export function nativeCssChanged(before,after){return typeof after==='string'&&after.replace(/\r\n?/g,'\n')!==String(before??'').replace(/\r\n?/g,'\n');}
 
 export function canReconcileName(target,p,selected,styleText,styleActive,bodyColor,before){

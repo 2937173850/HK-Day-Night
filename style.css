@@ -8,3 +8,6 @@
 
 
 #extensionsMenu #hkd-wand-container>div{opacity:1!important;cursor:pointer;align-items:center;gap:8px}#extensionsMenu #hkd-wand-container>div[aria-disabled="true"]{opacity:.5!important;cursor:default}#extensionsMenu #hkd-wand-container .hkd-wand-label{min-width:0;overflow-wrap:anywhere}#extensionsMenu #hkd-wand-container>div:focus-visible{outline:1px solid currentColor;outline-offset:-2px}
+
+/* The old non-clickable moon graphic is part of the original night theme, not a live shortcut. */
+html body[data-hkd-hide-legacy-stamp] #send_form::before{background-image:linear-gradient(120deg,#111C29 0 73%,#223448 73%)!important}

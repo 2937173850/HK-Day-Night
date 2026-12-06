@@ -2,6 +2,7 @@ import { isGenerating, messageFormatting, addCopyToCodeBlocks, isChatSaving, get
 import { needsRefresh, viewportTarget } from './viewport.js';
 import { ensureSettingsButton } from './mount.js';
 import { ensureWandEntries, wandState } from './wand.js';
+import { makeThemeReader, regexStateMatches } from './performance.js';
 import { profiles, getProfile, putProfile, nextMode } from './profiles.js';
 import { mergeCache, getCache, withoutCache, referencingProfiles } from './cache.js';
 import { encodeStyleTags, decodeStyleTags } from '../../../chats.js';
@@ -31,7 +32,7 @@ function bootstrap(){
  const themeNow=()=>power().theme;
  const typeOf=scope=>scope==='scoped'?SCRIPT_TYPES.SCOPED:SCRIPT_TYPES.GLOBAL;
  const scripts=scope=>getScriptsByType(typeOf(scope),{allowedOnly:false});
- const shared=makeSharedStyles({ctx,avatar,scripts,encode:encodeStyleTags,decode:decodeStyleTags});
+ const shared=makeSharedStyles({avatar,scripts,encode:encodeStyleTags,decode:decodeStyleTags});
  function syncShared(){const b=currentProfile()?.binding;if(!b||b.scope==='none'){shared.clear();return;}const m=modeFor(scripts(b.scope),b);if(m)shared.install(b,m);else shared.clear();}
  let busy=false,wand,settingsBtn,dialog,lastSwitchToast;
  let controlFrame=0;
@@ -45,6 +46,7 @@ function bootstrap(){
   try{const response=await fetch('/api/settings/get',{method:'POST',headers:getRequestHeaders(),body:'{}',cache:'no-cache',signal:controller.signal});if(!response.ok)throw Error('无法读取酒馆本地主题（HTTP '+response.status+'）');const data=await response.json();if(!Array.isArray(data.themes))throw Error('酒馆未返回主题列表');return data.themes;}
   finally{clearTimeout(timer);}
  }
+ const themeReader=makeThemeReader(readThemes);
  function pickTheme(all,name,local){return chooseThemeSource(all,local,name);}
  function captureTheme(){const p=power(),snapshot={name:p.theme,custom_css:p.custom_css};for(const key of Object.keys(colorMap))if(typeof p[key]==='string')snapshot[key]=p[key];return snapshot;}
  function applyKnownColors(target){
@@ -105,6 +107,9 @@ function bootstrap(){
   return resolveAppliedTheme(target,before,power(),...styleState());
  }
  function update(){
+  // Only suppress the night theme's obsolete decorative moon stamp, not the send button.
+  const nightHarbour=/^港島夜遊(?:\s|$|\/)/.test(themeNow()??'');
+  document.body.toggleAttribute('data-hkd-hide-legacy-stamp',nightHarbour);
   if(!wand?.root?.isConnected)return;
   const profile=currentProfile(),state=wandState({avatar:avatar(),enabled:profile?.enabled,binding:profile?.binding,active:themeNow(),lastMode:profile?.lastMode,busy:busy||isGenerating()});
   function setRow(row,label,visible,disabled){
@@ -118,10 +123,10 @@ function bootstrap(){
  }
  function scheduleControlRefresh(){
   if(controlFrame)return;
-  controlFrame=requestAnimationFrame(()=>{controlFrame=0;mount();});
+  controlFrame=requestAnimationFrame(()=>{controlFrame=0;const menu=$el('#extensionsMenu');if((menu&&(!wand?.root?.isConnected||wand.root.parentElement!==menu||!wand.switch?.isConnected||!wand.settings?.isConnected))||(!settingsBtn?.isConnected&&($el('#extensions_settings2')||$el('#extensions_settings'))))mount();else update();});
  }
  function syncCheckboxes(arr){for(const s of arr){const row=document.getElementById(s.id);const input=row?.querySelector('.disable_regex');if(input)input.checked=!!s.disabled;}}
- function verifyRegex(scope,next){const current=scripts(scope);if(current.length!==next.length||next.some(s=>{const found=current.filter(x=>x.id===s.id);return found.length!==1||!!found[0].disabled!==!!s.disabled;}))throw Error('正则保存后的状态不一致');}
+ function verifyRegex(scope,next){if(!regexStateMatches(scripts(scope),next))throw Error('正则保存后的状态不一致');}
  async function applyBinding(b,mode,{previous=null,saveBinding=false,enabled=true,localThemes=cache()}={}){
   if(blocked())throw Error('请等生成、保存或编辑结束再操作');validBinding(b);
   const manageRegex=b.scope!=='none';
@@ -134,7 +139,8 @@ function bootstrap(){
    if(!chatEl)return;
    const root=chatEl.getBoundingClientRect(),oldTop=chatEl.scrollTop,oldMax=Math.max(0,chatEl.scrollHeight-chatEl.clientHeight);
    const rows=[...chatEl.querySelectorAll('.mes[mesid]')];
-   const anchor=rows.find(row=>row.getBoundingClientRect().bottom>root.top&&row.getBoundingClientRect().top<root.bottom);
+   const positions=new Map();const rect=row=>{if(!positions.has(row))positions.set(row,row.getBoundingClientRect());return positions.get(row);};
+   const anchor=rows.find(row=>{const r=rect(row);return r.bottom>root.top&&r.top<root.bottom;});
    // Preserve a visible text/section landmark where possible; fall back to message offset.
    const selector='p,h1,h2,h3,h4,details,blockquote,.ljth,.ljhk,.custom-ljth,.custom-ljhk';
    const landmarks=anchor?[...anchor.querySelectorAll('.mes_text :is('+selector+')')]:[];
@@ -142,10 +148,10 @@ function bootstrap(){
    const markText=mark?.textContent?.trim().slice(0,80),markTag=mark?.tagName;
    const savedStyle=['scroll-behavior','overflow-anchor'].map(k=>[k,chatEl.style.getPropertyValue(k),chatEl.style.getPropertyPriority(k)]);
    chatEl.style.setProperty('scroll-behavior','auto','important');chatEl.style.setProperty('overflow-anchor','none','important');
-   view={oldTop,atTop:oldTop<=2,atBottom:oldMax>2&&oldMax-oldTop<=12,anchor,anchorOffset:anchor?anchor.getBoundingClientRect().top-root.top:NaN,markText,markTag,markOffset:mark?mark.getBoundingClientRect().top-root.top:NaN};
+   view={oldTop,atTop:oldTop<=2,atBottom:oldMax>2&&oldMax-oldTop<=12,anchor,anchorOffset:anchor?rect(anchor).top-root.top:NaN,mark,markText,markTag,markOffset:mark?mark.getBoundingClientRect().top-root.top:NaN};
    refreshRows=manageRegex?rows.filter(row=>{const id=Number(row.getAttribute('mesid'));return Number.isInteger(id)&&id>=0&&row.querySelector('.mes_text')&&needsRefresh(ctx().chat[id],tags);}):[];
    // Cache positions once, prioritize rows visible in or near the viewport.
-   const distances=new Map(refreshRows.map(row=>{const r=row.getBoundingClientRect();return [row,Math.max(root.top-r.bottom,r.top-root.bottom,0)];}));
+   const distances=new Map(refreshRows.map(row=>{const r=rect(row);return [row,Math.max(root.top-r.bottom,r.top-root.bottom,0)];}));
    refreshRows.sort((a,b)=>distances.get(a)-distances.get(b));
    let userMoved=false,released=false;
    const stop=()=>{userMoved=true;releaseView();};
@@ -155,7 +161,8 @@ function bootstrap(){
    restoreView=()=>{if(userMoved||released||!sameChat()||!chatEl.isConnected)return;
     const v=view,anchor=v.anchor?.isConnected?v.anchor:null;
     const root=chatEl.getBoundingClientRect();
-    const matching=anchor&&v.markText?[...anchor.querySelectorAll('.mes_text :is('+selector+')')].find(node=>node.tagName===v.markTag&&node.textContent?.trim().slice(0,80)===v.markText):null;
+    const matching=anchor&&v.markText?(v.mark?.isConnected&&anchor.contains(v.mark)?v.mark:[...anchor.querySelectorAll('.mes_text :is('+selector+')')].find(node=>node.tagName===v.markTag&&node.textContent?.trim().slice(0,80)===v.markText)):null;
+    if(matching)v.mark=matching;
     const anchorNode=matching??anchor;
     const offset=matching?v.markOffset:v.anchorOffset;
     chatEl.scrollTop=viewportTarget({...v,anchorOffset:offset,newAnchorTop:anchorNode?.getBoundingClientRect().top,currentTop:chatEl.scrollTop,viewportTop:root.top,maxScroll:Math.max(0,chatEl.scrollHeight-chatEl.clientHeight)});
@@ -188,13 +195,14 @@ function bootstrap(){
   let old,next,oldTarget,themeTouched=false,regexTouched=false;
   busy=true;update();
   try{
-   const hasBoth=[b.dayTheme,b.nightTheme].every(name=>localThemes.some(x=>x?.name===name));
-   const all=hasBoth?[]:await readThemes().catch(err=>{console.warn('[港島日月] 主题列表读取失败',err);return [];});guard();validBinding(b);
+   const targetName=mode==='day'?b.dayTheme:b.nightTheme;
+   const hasTarget=localThemes.some(x=>x?.name===targetName);
+   if(saveBinding)themeReader.clear();
+   const all=hasTarget?[]:await themeReader.read([b.dayTheme,b.nightTheme]).catch(err=>{console.warn('[港島日月] 主题列表读取失败',err);return [];});guard();validBinding(b);
    if(themeNow()!==oldTheme||power().custom_css!==oldCSS)throw Error('读取主题时设置发生变化，请重试');
-   const day=pickTheme(all,b.dayTheme,localThemes),night=pickTheme(all,b.nightTheme,localThemes);
    oldTarget=oldSnapshot;
    if(!themes().includes(oldTheme))throw Error('当前主题已不在列表中，请先手动选择有效主题');
-   let target=mode==='day'?day:night;
+   let target=pickTheme(all,targetName,localThemes);
    if(manageRegex){old=scripts(b.scope).map(s=>({...s}));next=saveBinding?rebindPlan(old,b,mode,previous):plan(old,b,mode);}
    prepareView();
    // Native saveScriptsByType updates global/scoped regex memory synchronously
@@ -203,10 +211,10 @@ function bootstrap(){
    if(!manageRegex&&previous?.scope&&previous.scope!=='none')shared.clear();
    if(manageRegex){
    regexTouched=true;
-   const persist=saveScriptsByType(next,typeOf(b.scope));
+   const persist=regexStateMatches(old,next)?Promise.resolve():saveScriptsByType(next,typeOf(b.scope));
    try{
     verifyRegex(b.scope,next);syncCheckboxes(next);
-    shared.install(b,mode);
+    shared.install(b,mode,{purgeExisting:false});
     // Refresh the host's first-message style pins, including when sharing is unavailable.
     applyStylePins();shared.purge();
     await redraw();
@@ -221,6 +229,7 @@ function bootstrap(){
    config().profiles=putProfile(config(),{binding:b,enabled:saveBinding?enabled:previousProfile?.enabled!==false,lastMode:mode});
    if(saveBinding)storeCache(localThemes);else ctx().saveSettingsDebounced();
   }catch(e){
+   themeReader.clear();
    console.error('[港島日月]',e);
    const failures=[];
    if(regexTouched){
@@ -237,7 +246,7 @@ function bootstrap(){
  async function switchMode(){if(blocked()){say('请等生成、保存或编辑结束再切换','warning');return;}const profile=currentProfile(),b=profile?.binding;if(!b){openSettings();return;}try{validBinding(b);}catch(e){say(e.message,'warning');openSettings();return;}const mode=nextMode(b,themeNow(),profile?.lastMode);try{await applyBinding(b,mode);if(lastSwitchToast)window.toastr?.clear?.(lastSwitchToast);lastSwitchToast=window.toastr?.success?.(mode==='night'?b.nightTheme:b.dayTheme,'港島日月',{timeOut:850,extendedTimeOut:0,showDuration:80,hideDuration:100});}catch(e){say('切换未完成：'+e.message,'error');}}
  function field(parent,label,options,value){const wrap=document.createElement('label');wrap.textContent=label;const select=document.createElement('select');select.add(new Option('请选择',''));for(const [v,t] of options)select.add(new Option(t,v));select.value=value??'';wrap.append(select);parent.append(wrap);return select;}
  function openSettings(){
-  if(busy)return;if(!avatar()){say('先打开任意角色的私聊','warning');return;}if(dialog?.open)return;dialog?.remove();dialog=document.createElement('dialog');dialog.id='hkd-binding-dialog';const title=document.createElement('h3');title.textContent='港島日月 / 绑定设置';dialog.append(title);const hint=document.createElement('p');hint.textContent='每张角色卡独立记住两套主题，短按切换、长按修改。仅主题模式不会改动任何正则；黎奖专用联动仍可使用。切卡不会自动换主题。';dialog.append(hint);
+  if(busy)return;if(!avatar()){say('先打开任意角色的私聊','warning');return;}if(dialog?.open)return;themeReader.clear();dialog?.remove();dialog=document.createElement('dialog');dialog.id='hkd-binding-dialog';const title=document.createElement('h3');title.textContent='港島日月 / 绑定设置';dialog.append(title);const hint=document.createElement('p');hint.textContent='每张角色卡独立记住两套主题。通过魔法棒切换或修改；仅主题模式不会改动任何正则，黎奖专用联动仍可使用。切卡不会自动换主题。';dialog.append(hint);
   const profile=currentProfile(),b=profile?.binding??{},selectedAvatar=avatar(),opts=themes().map(x=>[x,x]);
   const who=document.createElement('p');who.textContent='当前角色：'+(ctx().characters[ctx().characterId]?.name??selectedAvatar);dialog.append(who);
   const preferred=(old,fallback)=>themes().includes(old)?old:themes().includes(fallback)?fallback:undefined;
@@ -325,12 +334,12 @@ function bootstrap(){
   });
   observer.observe(document.body,{childList:true,subtree:true});
   for(const key of ['CHAT_CHANGED','GENERATION_STARTED','GENERATION_ENDED','GENERATION_STOPPED','APP_READY']){
-   const e=ctx().eventTypes[key];if(e)ctx().eventSource.on(e,()=>{mount();if(key==='CHAT_CHANGED'||key==='APP_READY')syncShared();scheduleControlRefresh();});
+   const e=ctx().eventTypes[key];if(e)ctx().eventSource.on(e,()=>{if(key==='CHAT_CHANGED'||key==='APP_READY')syncShared();scheduleControlRefresh();});
   }
   $(document).on('change','#themes',scheduleControlRefresh);
   document.addEventListener('change',e=>{if(e.target?.id==='themes')scheduleControlRefresh();},true);
   // Refresh the current target label when opening the original wand.
-  $(document).on('click','#extensionsMenuButton',()=>{mount();});
+  $(document).on('click','#extensionsMenuButton',()=>{update();scheduleControlRefresh();});
   scheduleControlRefresh();
  });
 }
