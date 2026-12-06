@@ -8,7 +8,7 @@ import { applyStylePins } from '../../../power-user.js';
 import { makeSharedStyles, modeFor } from './shared-styles.js';
 import { getScriptsByType, saveScriptsByType, SCRIPT_TYPES, isScopedScriptsAllowed } from '../../../extensions/regex/engine.js';
 import { fits, plan, rebindPlan, tags } from './plan.js';
-import { normalizeCss, colorProblem, themeProblem, resolveAppliedTheme, colorMap, cleanLocalTheme, chooseThemeSource, isHarbourTheme, nativeCssChanged } from './theme.js';
+import { normalizeCss, colorProblem, themeProblem, resolveAppliedTheme, colorMap, cleanLocalTheme, chooseThemeSource, isHarbourTheme, canReconcileName, nativeAppearanceChanged } from './theme.js';
 function bootstrap(){
  const KEY='hk_day_night';
  const ctx=()=>SillyTavern.getContext();
@@ -55,7 +55,7 @@ function bootstrap(){
    if(key==='blur_tint_color')$el('meta[name="theme-color"]')?.setAttribute('content',value);
   }
  }
- function problem(target){const style=$el('#custom-style');return themeProblem(target,power(),style?.textContent,!!style?.sheet&&!style.sheet.disabled,document.documentElement.style.getPropertyValue('--SmartThemeBodyColor'));}
+ function problem(target){if($el('#themes')?.value!==target.name)return '主题选择器未同步';const style=$el('#custom-style');return themeProblem(target,power(),style?.textContent,!!style?.sheet&&!style.sheet.disabled,document.documentElement.style.getPropertyValue('--SmartThemeBodyColor'));}
  function dispatchTheme(name,{jquery=false}={}){
   const el=$el('#themes');if(!el||!themes().includes(name))throw Error('找不到主题：'+name);
   el.value=name;if(el.value!==name)throw Error('主题选择器拒绝目标主题');
@@ -72,28 +72,35 @@ function bootstrap(){
   if(normalizeCss(style.textContent)!==normalizeCss(css))style.textContent=css;
  }
  async function setTheme(target,guard=()=>{}){
-  const before={name:themeNow(),css:power().custom_css};
-  dispatchTheme(target.name);
-  guard();
-  if(themeNow()!==target.name)throw Error('主题名称被其他美化控制器恢复；请检查砚台的角色专属固定主题');
+  const before={name:themeNow(),css:power().custom_css,colors:captureTheme()};
   const known=typeof target.custom_css==='string';
+  const selected=()=>$el('#themes')?.value;
+  const styleState=()=>{const s=$el('#custom-style');return [s?.textContent,!!s?.sheet&&!s.sheet.disabled,document.documentElement.style.getPropertyValue('--SmartThemeBodyColor')];};
+  const reconcile=()=>{
+   if(canReconcileName(target,power(),selected(),...styleState(),before)){power().theme=target.name;return true;}
+   return false;
+  };
+  const nameReady=()=>themeNow()===target.name&&selected()===target.name;
+  const visualReady=()=>known||before.name===target.name||nativeAppearanceChanged(before,power(),target);
+  const ready=()=>{if(!nameReady())reconcile();return nameReady()&&visualReady();};
+  dispatchTheme(target.name);guard();
+  // Native listeners or third-party UI can finish after the dispatch returns.
+  // Try the same native selector via jQuery once, then allow a bounded settle window.
+  for(let attempt=0;attempt<8&&!ready();attempt++){
+   await new Promise(resolve=>setTimeout(resolve,65));guard();
+   if(attempt===1&&!ready())dispatchTheme(target.name,{jquery:true});
+  }
+  if(!ready()){
+   if(!nameReady())throw Error('主题选择未同步（目标：'+target.name+'；当前：'+(themeNow()??'未知')+'）。请检查是否有固定主题绑定');
+   throw Error('未能确认目标主题样式。可在共享主题缓存中导入对应 JSON 作为备用');
+  }
   if(known){
    if(target.localFile||colorProblem(target,power()))applyKnownColors(target);
    if(colorProblem(target,power()))throw Error(colorProblem(target,power()));
    const style=$el('#custom-style');
    if(normalizeCss(power().custom_css)!==normalizeCss(target.custom_css)||normalizeCss(style?.textContent)!==normalizeCss(target.custom_css)||(!style?.sheet&&target.custom_css.length>0))dispatchCSS(target.custom_css);
-  }else if(before.name!==target.name&&!nativeCssChanged(before.css,power().custom_css)){
-   // Only take the slower path when the native source does not include CSS and
-   // the immediate native change has not visibly updated it. Never accept just a new name.
-   const changed=()=>themeNow()===target.name&&nativeCssChanged(before.css,power().custom_css);
-   for(let attempt=0;attempt<6&&!changed();attempt++){
-    await new Promise(resolve=>setTimeout(resolve,70));guard();
-    if(attempt===1&&!changed()&&themeNow()===target.name)dispatchTheme(target.name,{jquery:true});
-   }
-   if(!changed())throw Error('原生主题首次应用仍未改变 CSS。可在共享主题缓存中导入该主题 JSON 作为备用');
   }
-  const style=$el('#custom-style');
-  return resolveAppliedTheme(target,before,power(),style?.textContent,!!style?.sheet&&!style.sheet.disabled,document.documentElement.style.getPropertyValue('--SmartThemeBodyColor'));
+  return resolveAppliedTheme(target,before,power(),...styleState());
  }
  function update(){if(!stamp)return;const profile=currentProfile(),b=profile?.binding;const mode=b&&themeNow()===b.nightTheme?'night':b&&themeNow()===b.dayTheme?'day':profile?.lastMode==='night'?'night':'day';stamp.dataset.mode=mode;
   const harbour=isHarbourTheme(themeNow()),form=$el('#send_form'),left=form?.querySelector('#leftSendForm');
@@ -101,7 +108,25 @@ function bootstrap(){
   const design=harbour?'harbour':left?'adaptive':'adaptive-fallback';
   if(stamp.dataset.design!==design)stamp.dataset.design=design;
   if(destination&&stamp.parentElement!==destination)destination.append(stamp);
-  const glyph=harbour&&b?(mode==='night'?'☾':'☀'):'⇄';if(stamp.textContent!==glyph)stamp.textContent=glyph;stamp.title=stamp.ariaLabel=b?'切换主题 A/B（长按修改绑定）':'为当前角色绑定两套主题';stamp.disabled=busy||isGenerating();stamp.hidden=!avatar()||profile?.enabled===false;}
+  if(harbour){
+   const glyph=b?(mode==='night'?'☾':'☀'):'⇄';if(stamp.textContent!==glyph||stamp.querySelector('svg'))stamp.textContent=glyph;
+  }else{
+   if(!stamp.querySelector('.hkd-adaptive-icon')){
+    const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
+    svg.setAttribute('class','hkd-adaptive-icon');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');
+    path.setAttribute('d','M4 7h15m-4-4 4 4-4 4M20 17H5m4-4-4 4 4 4');
+    path.setAttribute('fill','none');path.setAttribute('stroke','currentColor');path.setAttribute('stroke-width','2.4');path.setAttribute('stroke-linecap','round');path.setAttribute('stroke-linejoin','round');
+    svg.append(path);stamp.replaceChildren(svg);
+   }
+   const peer=left?.querySelector('#options_button');
+   const iconSize=peer?parseFloat(getComputedStyle(peer,'::before').fontSize):NaN;
+   const normalSize=peer?parseFloat(getComputedStyle(peer).fontSize):NaN;
+   const size=Number.isFinite(iconSize)?iconSize:normalSize;
+   if(Number.isFinite(size)&&size>0)stamp.style.setProperty('--hkd-peer-size',Math.min(32,Math.max(10,size))+'px');
+   else stamp.style.removeProperty('--hkd-peer-size');
+   if(peer)stamp.style.setProperty('--hkd-peer-color',getComputedStyle(peer).color);else stamp.style.removeProperty('--hkd-peer-color');
+  }
+  stamp.title=stamp.ariaLabel=b?'切换主题 A/B（长按修改绑定）':'为当前角色绑定两套主题';stamp.disabled=busy||isGenerating();stamp.hidden=!avatar()||profile?.enabled===false;}
  function syncCheckboxes(arr){for(const s of arr){const row=document.getElementById(s.id);const input=row?.querySelector('.disable_regex');if(input)input.checked=!!s.disabled;}}
  function verifyRegex(scope,next){const current=scripts(scope);if(current.length!==next.length||next.some(s=>{const found=current.filter(x=>x.id===s.id);return found.length!==1||!!found[0].disabled!==!!s.disabled;}))throw Error('正则保存后的状态不一致');}
  async function applyBinding(b,mode,{previous=null,saveBinding=false,enabled=true,localThemes=cache()}={}){

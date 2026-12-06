@@ -18,7 +18,7 @@ export function resolveAppliedTheme(target,before,p,styleText,styleActive,bodyCo
  const colors=colorProblem(target,p);if(colors)throw Error(colors);
  const css=known?target.custom_css:p.custom_css;
  if(typeof css!=='string')throw Error('原生切换后仍无法读取 CSS，请先在酒馆主题列表手动切换');
- if(!known&&before.name!==target.name&&normalizeCss(css)===normalizeCss(before.css))throw Error('原生主题已改名，但 CSS 没有变化；请先手动切换检查，或取消砚台的角色主题绑定');
+ if(!known&&before.name!==target.name&&!nativeAppearanceChanged(before,p,target))throw Error('原生主题名称已切换，但未能确认目标样式；可使用共享主题缓存作为备用');
  // Reapplying an already active theme may legitimately leave an empty CSS string.
  const resolved={...target,custom_css:css};
  const err=themeProblem(resolved,p,styleText,styleActive,bodyColor);if(err)throw Error(err);
@@ -48,3 +48,16 @@ export function chooseThemeSource(server,local,name){
 
 export function isHarbourTheme(name){return /^(?:港島生活誌|港島夜遊)(?:\s|$|\/)/.test(String(name??''));}
 export function nativeCssChanged(before,after){return typeof after==='string'&&after.replace(/\r\n?/g,'\n')!==String(before??'').replace(/\r\n?/g,'\n');}
+
+export function canReconcileName(target,p,selected,styleText,styleActive,bodyColor,before){
+ if(selected!==target.name||p.theme===target.name||typeof target.custom_css!=='string')return false;
+ const changed=normalizeCss(target.custom_css)!==normalizeCss(before.css)||Object.keys(colorMap).some(k=>typeof target[k]==='string'&&normalizeColor(target[k])!==normalizeColor(before.colors?.[k]));
+ if(!changed)return false;
+ return !themeProblem(target,{...p,theme:target.name},styleText,styleActive,bodyColor);
+}
+export function nativeAppearanceChanged(before,p,target){
+ if(nativeCssChanged(before.css,p.custom_css))return true;
+ // A native color-only theme can legitimately have the same CSS.
+ const keys=Object.keys(colorMap).filter(k=>typeof target[k]==='string');
+ return keys.length>0&&!colorProblem(target,p)&&keys.some(k=>normalizeColor(target[k])!==normalizeColor(before.colors?.[k]));
+}
