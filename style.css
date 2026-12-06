@@ -11,3 +11,5 @@
 
 /* The old non-clickable moon graphic is part of the original night theme, not a live shortcut. */
 html body[data-hkd-hide-legacy-stamp] #send_form::before{background-image:linear-gradient(120deg,#111C29 0 73%,#223448 73%)!important}
+
+#hkd-binding-dialog .hkd-regex-group{border:1px solid #758e9f55;padding:8px;margin:8px 0;border-radius:3px}#hkd-binding-dialog .hkd-regex-row,#hkd-binding-dialog .hkd-regex-picker{display:flex;align-items:center;gap:8px;margin:6px 0}#hkd-binding-dialog .hkd-regex-row span,#hkd-binding-dialog .hkd-regex-picker select{flex:1;min-width:0;overflow-wrap:anywhere}#hkd-binding-dialog .hkd-regex-row button,#hkd-binding-dialog .hkd-regex-picker button{flex:0 0 auto;padding:5px 8px}#hkd-binding-dialog .hkd-missing{color:#e4a7a0!important}
