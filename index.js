@@ -8,7 +8,7 @@ import { applyStylePins } from '../../../power-user.js';
 import { makeSharedStyles, modeFor } from './shared-styles.js';
 import { getScriptsByType, saveScriptsByType, SCRIPT_TYPES, isScopedScriptsAllowed } from '../../../extensions/regex/engine.js';
 import { fits, plan, rebindPlan, tags } from './plan.js';
-import { normalizeCss, colorProblem, themeProblem, resolveAppliedTheme, colorMap, cleanLocalTheme, chooseThemeSource } from './theme.js';
+import { normalizeCss, colorProblem, themeProblem, resolveAppliedTheme, colorMap, cleanLocalTheme, chooseThemeSource, isHarbourTheme, nativeCssChanged } from './theme.js';
 function bootstrap(){
  const KEY='hk_day_night';
  const ctx=()=>SillyTavern.getContext();
@@ -56,7 +56,13 @@ function bootstrap(){
   }
  }
  function problem(target){const style=$el('#custom-style');return themeProblem(target,power(),style?.textContent,!!style?.sheet&&!style.sheet.disabled,document.documentElement.style.getPropertyValue('--SmartThemeBodyColor'));}
- function dispatchTheme(name){const el=$el('#themes');if(!el||!themes().includes(name))throw Error('找不到主题：'+name);el.value=name;if(el.value!==name)throw Error('主题选择器拒绝目标主题');if(typeof window.jQuery==='function')window.jQuery(el).val(name).trigger('change');else el.dispatchEvent(new Event('change',{bubbles:true}));}
+ function dispatchTheme(name,{jquery=false}={}){
+  const el=$el('#themes');if(!el||!themes().includes(name))throw Error('找不到主题：'+name);
+  el.value=name;if(el.value!==name)throw Error('主题选择器拒绝目标主题');
+  // Browser change reaches native listeners as well as jQuery delegated handlers.
+  if(jquery&&typeof window.jQuery==='function')window.jQuery(el).val(name).trigger('change');
+  else el.dispatchEvent(new Event('change',{bubbles:true}));
+ }
  function dispatchCSS(css){
   const el=$el('#customCSS');if(el){el.value=css;el.dispatchEvent(new Event('input',{bubbles:true}));}
   // Use the same host style node as SillyTavern and st-mate, not a competing overlay.
@@ -65,7 +71,7 @@ function bootstrap(){
   if(style.tagName!=='STYLE')throw Error('酒馆自定义样式节点异常');
   if(normalizeCss(style.textContent)!==normalizeCss(css))style.textContent=css;
  }
- function setTheme(target,guard=()=>{}){
+ async function setTheme(target,guard=()=>{}){
   const before={name:themeNow(),css:power().custom_css};
   dispatchTheme(target.name);
   guard();
@@ -76,13 +82,26 @@ function bootstrap(){
    if(colorProblem(target,power()))throw Error(colorProblem(target,power()));
    const style=$el('#custom-style');
    if(normalizeCss(power().custom_css)!==normalizeCss(target.custom_css)||normalizeCss(style?.textContent)!==normalizeCss(target.custom_css)||(!style?.sheet&&target.custom_css.length>0))dispatchCSS(target.custom_css);
-  }else if(before.name!==target.name&&normalizeCss(power().custom_css)===normalizeCss(before.css)){
-   throw Error('当前酒馆只返回主题名称，CSS 未切换。请长按邮票，在“本地主题文件（兼容）”选择两套原始 JSON 后保存');
+  }else if(before.name!==target.name&&!nativeCssChanged(before.css,power().custom_css)){
+   // Only take the slower path when the native source does not include CSS and
+   // the immediate native change has not visibly updated it. Never accept just a new name.
+   const changed=()=>themeNow()===target.name&&nativeCssChanged(before.css,power().custom_css);
+   for(let attempt=0;attempt<6&&!changed();attempt++){
+    await new Promise(resolve=>setTimeout(resolve,70));guard();
+    if(attempt===1&&!changed()&&themeNow()===target.name)dispatchTheme(target.name,{jquery:true});
+   }
+   if(!changed())throw Error('原生主题首次应用仍未改变 CSS。可在共享主题缓存中导入该主题 JSON 作为备用');
   }
   const style=$el('#custom-style');
   return resolveAppliedTheme(target,before,power(),style?.textContent,!!style?.sheet&&!style.sheet.disabled,document.documentElement.style.getPropertyValue('--SmartThemeBodyColor'));
  }
- function update(){if(!stamp)return;const profile=currentProfile(),b=profile?.binding;const mode=b&&themeNow()===b.nightTheme?'night':b&&themeNow()===b.dayTheme?'day':profile?.lastMode==='night'?'night':'day';stamp.dataset.mode=mode;const glyph=b?(mode==='night'?'☾':'☀'):'⇄';if(stamp.textContent!==glyph)stamp.textContent=glyph;stamp.title=stamp.ariaLabel=b?'切换主题 A/B（长按修改绑定）':'为当前角色绑定两套主题';stamp.disabled=busy||isGenerating();stamp.hidden=!avatar()||profile?.enabled===false;}
+ function update(){if(!stamp)return;const profile=currentProfile(),b=profile?.binding;const mode=b&&themeNow()===b.nightTheme?'night':b&&themeNow()===b.dayTheme?'day':profile?.lastMode==='night'?'night':'day';stamp.dataset.mode=mode;
+  const harbour=isHarbourTheme(themeNow()),form=$el('#send_form'),left=form?.querySelector('#leftSendForm');
+  const destination=harbour?form:(left??form);
+  const design=harbour?'harbour':left?'adaptive':'adaptive-fallback';
+  if(stamp.dataset.design!==design)stamp.dataset.design=design;
+  if(destination&&stamp.parentElement!==destination)destination.append(stamp);
+  const glyph=harbour&&b?(mode==='night'?'☾':'☀'):'⇄';if(stamp.textContent!==glyph)stamp.textContent=glyph;stamp.title=stamp.ariaLabel=b?'切换主题 A/B（长按修改绑定）':'为当前角色绑定两套主题';stamp.disabled=busy||isGenerating();stamp.hidden=!avatar()||profile?.enabled===false;}
  function syncCheckboxes(arr){for(const s of arr){const row=document.getElementById(s.id);const input=row?.querySelector('.disable_regex');if(input)input.checked=!!s.disabled;}}
  function verifyRegex(scope,next){const current=scripts(scope);if(current.length!==next.length||next.some(s=>{const found=current.filter(x=>x.id===s.id);return found.length!==1||!!found[0].disabled!==!!s.disabled;}))throw Error('正则保存后的状态不一致');}
  async function applyBinding(b,mode,{previous=null,saveBinding=false,enabled=true,localThemes=cache()}={}){
@@ -162,7 +181,7 @@ function bootstrap(){
    prepareView();
    // Native saveScriptsByType updates global/scoped regex memory synchronously
    // before its first await. Apply theme and redraw in the same JS turn.
-   themeTouched=true;target=setTheme(target,guard);guard();
+   themeTouched=true;target=await setTheme(target,guard);guard();
    if(!manageRegex&&previous?.scope&&previous.scope!=='none')shared.clear();
    if(manageRegex){
    regexTouched=true;
@@ -177,7 +196,7 @@ function bootstrap(){
    guard();verifyRegex(b.scope,next);
    }
    await settleView();guard();
-   if(problem(target)){target=setTheme(target,guard);restoreView();}
+   if(problem(target)){target=await setTheme(target,guard);restoreView();}
    const err=problem(target);if(err)throw Error(err+'（聊天刷新后）');
    if(manageRegex)verifyRegex(b.scope,next);
    const previousProfile=currentProfile();
@@ -269,7 +288,7 @@ function bootstrap(){
   buttons.append(close,save);dialog.append(buttons);document.body.append(dialog);dialog.showModal();
  }
  function mount(){
-  const form=$el('#send_form');if(form&&!form.contains(stamp)){stamp=document.createElement('button');stamp.type='button';stamp.id='hkd-switch-stamp';let timer,held=false;stamp.addEventListener('pointerdown',e=>{if(e.button!==0)return;held=false;clearTimeout(timer);timer=setTimeout(()=>{held=true;openSettings();},550);});stamp.addEventListener('contextmenu',e=>{e.preventDefault();e.stopPropagation();clearTimeout(timer);held=true;openSettings();});for(const e of ['pointerup','pointercancel','pointerleave'])stamp.addEventListener(e,()=>clearTimeout(timer));stamp.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();if(!held)switchMode();held=false;});form.append(stamp);}
+  const form=$el('#send_form');if(form&&(!stamp||!stamp.isConnected)){for(const old of document.querySelectorAll('[id="hkd-switch-stamp"]'))old.remove();stamp=document.createElement('button');stamp.type='button';stamp.id='hkd-switch-stamp';let timer,held=false;stamp.addEventListener('pointerdown',e=>{if(e.button!==0)return;held=false;clearTimeout(timer);timer=setTimeout(()=>{held=true;openSettings();},550);});stamp.addEventListener('contextmenu',e=>{e.preventDefault();e.stopPropagation();clearTimeout(timer);held=true;openSettings();});for(const e of ['pointerup','pointercancel','pointerleave'])stamp.addEventListener(e,()=>clearTimeout(timer));stamp.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();if(!held)switchMode();held=false;});form.append(stamp);}
   const parent=$el('#extensions_settings2')??$el('#extensions_settings');settingsBtn=ensureSettingsButton(document,settingsBtn,parent,openSettings);update();
  }
  $(()=>{if(!Array.isArray(config().themeCache)&&(config().binding||Array.isArray(config().profiles)||Array.isArray(config().localThemes)))storeCache(cache());mount();const formatter=ctx().messageFormatter;if(formatter?.addHook){formatter.addHook(shared.hook,{stage:formatter.stage.AFTER_REGEX,order:formatter.order.LATEST});}syncShared();let pending=false;new MutationObserver(()=>{if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;if(!stamp?.isConnected||!settingsBtn?.isConnected)mount();});}).observe(document.body,{childList:true,subtree:true});for(const key of ['CHAT_CHANGED','GENERATION_STARTED','GENERATION_ENDED','GENERATION_STOPPED','APP_READY']){const e=ctx().eventTypes[key];if(e)ctx().eventSource.on(e,()=>{mount();if(key==='CHAT_CHANGED'||key==='APP_READY')syncShared();setTimeout(update,100);});}$(document).on('change','#themes',update);});

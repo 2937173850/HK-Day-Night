@@ -7,7 +7,7 @@ export function themeProblem(target,p,styleText,styleActive,bodyColor){
  const color=colorProblem(target,p);if(color)return color;
  if(typeof target.custom_css!=='string')return '目标主题没有自定义 CSS';
  if(normalizeCss(p.custom_css)!==normalizeCss(target.custom_css))return '设置中的 CSS 未切换';
- if(normalizeCss(styleText)!==normalizeCss(target.custom_css)||(!styleActive&&target.custom_css.length>0))return '页面中的 CSS 未切换';
+ if(normalizeCss(styleText??(target.custom_css===''?'':null))!==normalizeCss(target.custom_css)||(!styleActive&&target.custom_css.length>0))return '页面中的 CSS 未切换';
  if(typeof target.main_text_color==='string'&&normalizeColor(bodyColor)!==normalizeColor(target.main_text_color))return '页面中的主题颜色未切换';
  return '';
 }
@@ -19,7 +19,7 @@ export function resolveAppliedTheme(target,before,p,styleText,styleActive,bodyCo
  const css=known?target.custom_css:p.custom_css;
  if(typeof css!=='string')throw Error('原生切换后仍无法读取 CSS，请先在酒馆主题列表手动切换');
  if(!known&&before.name!==target.name&&normalizeCss(css)===normalizeCss(before.css))throw Error('原生主题已改名，但 CSS 没有变化；请先手动切换检查，或取消砚台的角色主题绑定');
- if(!known&&before.name===target.name&&!css.trim())throw Error('当前主题没有可校验的 CSS，请先手动选择该主题');
+ // Reapplying an already active theme may legitimately leave an empty CSS string.
  const resolved={...target,custom_css:css};
  const err=themeProblem(resolved,p,styleText,styleActive,bodyColor);if(err)throw Error(err);
  return resolved;
@@ -45,3 +45,6 @@ export function chooseThemeSource(server,local,name){
  if(matches.length>1)throw Error('有同名主题，请更换不同名称：'+name);
  return matches[0]??{name};
 }
+
+export function isHarbourTheme(name){return /^(?:港島生活誌|港島夜遊)(?:\s|$|\/)/.test(String(name??''));}
+export function nativeCssChanged(before,after){return typeof after==='string'&&after.replace(/\r\n?/g,'\n')!==String(before??'').replace(/\r\n?/g,'\n');}
