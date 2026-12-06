@@ -4,7 +4,8 @@ import { ensureSettingsButton } from './mount.js';
 import { ensureWandEntries, wandState } from './wand.js';
 import { makeThemeReader, regexStateMatches } from './performance.js';
 import { profiles, getProfile, putProfile } from './profiles.js';
-import { themeSlots, validateSlots, nextMode, selectedMode } from './slots.js';
+import { themeSlots, validateSlots, nextMode, selectedMode, cleanAlias, slotLabel } from './slots.js';
+import { createSidebar, sidebarState } from './sidebar.js';
 import { mergeCache, getCache, withoutCache, referencingProfiles } from './cache.js';
 import { encodeStyleTags, decodeStyleTags } from '../../../chats.js';
 import { applyStylePins } from '../../../power-user.js';
@@ -50,6 +51,7 @@ function bootstrap(){
  }
  let busy=false,wand,settingsBtn,dialog,lastSwitchToast;
  let controlFrame=0;
+ const sidebar=createSidebar(document,(id,char)=>{if(avatar()===char)void switchMode(id);});
  function say(msg,kind='info'){if(window.toastr?.[kind])window.toastr[kind](msg,'港島日月');else console.log('[港島日月]',msg);}
  function chatBusy(){return isGenerating()||isChatSaving||$('#curEditTextarea').length>0||$('#dialogue_del_mes_ok').is(':visible');}
  function blocked(){return busy||chatBusy();}
@@ -128,8 +130,10 @@ function bootstrap(){
   // Only suppress the night theme's obsolete decorative moon stamp, not the send button.
   const nightHarbour=/^港島夜遊(?:\s|$|\/)/.test(themeNow()??'');
   document.body.toggleAttribute('data-hkd-hide-legacy-stamp',nightHarbour);
+  const profile=currentProfile(),char=avatar(),active=themeNow(),disabled=busy||isGenerating();
+  sidebar.update(sidebarState({avatar:char,profile,active,busy:disabled}));
   if(!wand?.root?.isConnected)return;
-  const profile=currentProfile(),state=wandState({avatar:avatar(),enabled:profile?.enabled,binding:profile?.binding,active:themeNow(),lastMode:profile?.lastMode,busy:busy||isGenerating()});
+  const state=wandState({avatar:char,enabled:profile?.enabled,binding:profile?.binding,active,lastMode:profile?.lastMode,busy:disabled});
   function setRow(row,label,visible,disabled){
    const text=row.querySelector('.hkd-wand-label');if(text&&text.textContent!==label)text.textContent=label;
    const display=visible?'flex':'none';if(row.style.getPropertyValue('display')!==display)row.style.setProperty('display',display,'important');
@@ -145,7 +149,7 @@ function bootstrap(){
  }
  function syncCheckboxes(arr){for(const s of arr){const row=document.getElementById(s.id);const input=row?.querySelector('.disable_regex');if(input)input.checked=!!s.disabled;}}
  function verifyRegex(scope,next){if(!regexStateMatches(scripts(scope),next))throw Error('正则保存后的状态不一致');}
- async function applyBinding(b,mode,{previous=null,saveBinding=false,enabled=true,localThemes=cache()}={}){
+ async function applyBinding(b,mode,{previous=null,saveBinding=false,enabled=true,sidebarEnabled=false,localThemes=cache()}={}){
   if(blocked())throw Error('请等生成、保存或编辑结束再操作');validBinding(b);
   const groups=regexGroups(b);
   let spec={tags:false,placements:[],reasoning:false},legacy=null,plans=[];
@@ -251,7 +255,7 @@ function bootstrap(){
    const err=problem(target);if(err)throw Error(err+'（聊天刷新后）');
    for(const p of plans)verifyRegex(p.scope,p.next);
    const previousProfile=currentProfile();
-   config().profiles=putProfile(config(),{binding:b,enabled:saveBinding?enabled:previousProfile?.enabled!==false,lastMode:mode});
+   config().profiles=putProfile(config(),{binding:b,enabled:saveBinding?enabled:previousProfile?.enabled!==false,sidebarEnabled:saveBinding?sidebarEnabled:previousProfile?.sidebarEnabled===true,lastMode:mode});
    if(saveBinding)storeCache(localThemes);else ctx().saveSettingsDebounced();
   }catch(e){
    themeReader.clear();
@@ -272,10 +276,10 @@ function bootstrap(){
    throw e;
   }finally{try{restoreView();}finally{releaseView();busy=false;update();scheduleControlRefresh();}}
  }
- async function switchMode(){if(blocked()){say('请等生成、保存或编辑结束再切换','warning');return;}const profile=currentProfile(),b=profile?.binding;if(!b){openSettings();return;}try{validBinding(b);}catch(e){say(e.message,'warning');openSettings();return;}const mode=nextMode(b,themeNow(),profile?.lastMode);try{await applyBinding(b,mode);if(lastSwitchToast)window.toastr?.clear?.(lastSwitchToast);lastSwitchToast=window.toastr?.success?.(themeSlots(b).find(s=>s.id===mode)?.theme??'已切换','港島日月',{timeOut:850,extendedTimeOut:0,showDuration:80,hideDuration:100});}catch(e){say('切换未完成：'+e.message,'error');}}
+ async function switchMode(requestedId){if(blocked()){say('请等生成、保存或编辑结束再切换','warning');return;}const profile=currentProfile(),b=profile?.binding;if(!b){openSettings();return;}try{validBinding(b);}catch(e){say(e.message,'warning');openSettings();return;}const mode=typeof requestedId==='string'?requestedId:nextMode(b,themeNow(),profile?.lastMode);if(!themeSlots(b).some(s=>s.id===mode)){say('目标主题已不存在，请重新打开列表','warning');return;}try{await applyBinding(b,mode);if(lastSwitchToast)window.toastr?.clear?.(lastSwitchToast);lastSwitchToast=window.toastr?.success?.(themeSlots(b).find(s=>s.id===mode)?.theme??'已切换','港島日月',{timeOut:850,extendedTimeOut:0,showDuration:80,hideDuration:100});}catch(e){say('切换未完成：'+e.message,'error');}}
  function field(parent,label,options,value){const wrap=document.createElement('label');wrap.textContent=label;const select=document.createElement('select');select.add(new Option('请选择',''));for(const [v,t] of options)select.add(new Option(t,v));select.value=value??'';wrap.append(select);parent.append(wrap);return select;}
  function openSettings(){
-  if(busy)return;if(!avatar()){say('先打开任意角色的私聊','warning');return;}if(dialog?.open)return;themeReader.clear();dialog?.remove();dialog=document.createElement('dialog');dialog.id='hkd-binding-dialog';const title=document.createElement('h3');title.textContent='港島日月 / 绑定设置';dialog.append(title);const hint=document.createElement('p');hint.textContent='每张角色卡独立保存多套主题，每组可绑定任意全局或局部正则。魔法棒按编号循环切换；切卡不会自动切换。';dialog.append(hint);
+  if(busy)return;sidebar.close();if(!avatar()){say('先打开任意角色的私聊','warning');return;}if(dialog?.open)return;themeReader.clear();dialog?.remove();dialog=document.createElement('dialog');dialog.id='hkd-binding-dialog';const title=document.createElement('h3');title.textContent='港島日月 / 绑定设置';dialog.append(title);const hint=document.createElement('p');hint.textContent='每张角色卡独立保存多套主题，每组可绑定任意全局或局部正则。魔法棒按编号循环切换；可启用迷你侧栏直接选择任意主题。切卡不会自动切换。';dialog.append(hint);
   const profile=currentProfile(),b=profile?.binding??{},selectedAvatar=avatar(),opts=themes().map(x=>[x,x]);
   const who=document.createElement('p');who.textContent='当前角色：'+(ctx().characters[ctx().characterId]?.name??selectedAvatar);dialog.append(who);
   const draft=themeSlots(b);
@@ -323,10 +327,10 @@ function bootstrap(){
   let mode;
   function refreshNumbers(){
    for(const [i,slot] of draft.entries()){
-    const ui=groupUI.get(slot.id);ui.heading.textContent='主题 '+(i+1);ui.remove.disabled=draft.length<=1;
+    const ui=groupUI.get(slot.id);ui.heading.textContent=slotLabel(slot,i);ui.remove.disabled=draft.length<=1;
    }
    if(mode){
-    const chosen=mode.value;mode.replaceChildren(...draft.map((s,i)=>new Option('主题 '+(i+1)+(s.theme?' · '+s.theme:''),s.id)));
+    const chosen=mode.value;mode.replaceChildren(...draft.map((s,i)=>new Option(slotLabel(s,i)+(s.theme?' — '+s.theme:''),s.id)));
     mode.value=draft.some(s=>s.id===chosen)?chosen:selectedMode(draft,themeNow(),profile?.lastMode);
    }
   }
@@ -334,6 +338,9 @@ function bootstrap(){
    const card=document.createElement('div');card.className='hkd-regex-group hkd-theme-group';
    const header=document.createElement('div');header.className='hkd-theme-heading';
    const heading=document.createElement('h4'),remove=document.createElement('button');remove.type='button';remove.textContent='删除主题组';header.append(heading,remove);card.append(header);
+   const aliasWrap=document.createElement('label');aliasWrap.textContent='自定义简称（可选）';
+   const alias=document.createElement('input');alias.type='text';alias.maxLength=48;alias.placeholder='例如：日常、夜读、跑剧情';alias.className='hkd-slot-alias';alias.value=slot.alias??'';aliasWrap.append(alias);card.append(aliasWrap);
+   alias.oninput=()=>{slot.alias=cleanAlias(alias.value);refreshNumbers();};alias.onblur=()=>{alias.value=slot.alias??'';};
    const select=field(card,'全局美化',opts,slot.theme);
    if(slot.theme&&!themes().includes(slot.theme)){select.add(new Option('已缺失：'+slot.theme,slot.theme));select.value=slot.theme;}
    const regex=document.createElement('details'),regexSummary=document.createElement('summary');regex.append(regexSummary);
@@ -394,9 +401,10 @@ function bootstrap(){
    for(const item of result)if(cache().some(x=>x.name===item.name&&x.custom_css!==item.custom_css)&&!window.confirm('更新所有角色共享的「'+item.name+'」缓存？'))throw Error('已取消更新缓存');
    return mergeCache(cache(),result);
   }
-  mode=field(dialog,'保存后使用',draft.map((s,i)=>[s.id,'主题 '+(i+1)+(s.theme?' · '+s.theme:'')]),selectedMode(draft,themeNow(),profile?.lastMode));
+  mode=field(dialog,'保存后使用',draft.map((s,i)=>[s.id,slotLabel(s,i)+(s.theme?' — '+s.theme:'')]),selectedMode(draft,themeNow(),profile?.lastMode));
   refreshNumbers();
   const enabled=document.createElement('label'),box=document.createElement('input');box.type='checkbox';box.checked=profile?.enabled!==false;enabled.append(box,' 在魔法棒中显示快捷切换入口');dialog.append(enabled);
+  const sidebarLabel=document.createElement('label'),sidebarBox=document.createElement('input');sidebarBox.type='checkbox';sidebarBox.checked=profile?.sidebarEnabled===true;sidebarLabel.append(sidebarBox,' 显示迷你主题侧栏（直接选择任意主题）');dialog.append(sidebarLabel);
   const buttons=document.createElement('div');buttons.className='hkd-buttons';const close=document.createElement('button');close.type='button';close.textContent='取消';close.onclick=()=>dialog.close();const save=document.createElement('button');save.type='button';save.textContent='保存並應用';
   dialog.addEventListener('cancel',e=>{if(saving||busy)e.preventDefault();});
   save.onclick=async()=>{
@@ -404,11 +412,11 @@ function bootstrap(){
    saving=true;const controls=[...dialog.querySelectorAll('button,input,select')].map(el=>[el,el.disabled]);
    for(const [el] of controls)el.disabled=true;
    try{
-    const newB={avatar:selectedAvatar,slots:themeSlots({slots:draft})},chosen=mode.value,show=box.checked;
+    const newB={avatar:selectedAvatar,slots:themeSlots({slots:draft})},chosen=mode.value,show=box.checked,showSidebar=sidebarBox.checked;
     validBinding(newB);
     const previous=currentProfile()?.binding,selections=draft.map(s=>({name:s.theme,file:groupUI.get(s.id).file.files?.[0]}));
     const localThemes=await readSelectedLocalThemes(selections);
-    await applyBinding(newB,chosen,{previous,saveBinding:true,enabled:show,localThemes});
+    await applyBinding(newB,chosen,{previous,saveBinding:true,enabled:show,sidebarEnabled:showSidebar,localThemes});
     dialog.close();say('绑定已保存并应用，旧文件保留','success');
    }catch(e){say(e.message,'error');}
    finally{saving=false;for(const [el,disabled] of controls)el.disabled=disabled;}
@@ -435,7 +443,7 @@ function bootstrap(){
   });
   observer.observe(document.body,{childList:true,subtree:true});
   for(const key of ['CHAT_CHANGED','GENERATION_STARTED','GENERATION_ENDED','GENERATION_STOPPED','APP_READY']){
-   const e=ctx().eventTypes[key];if(e)ctx().eventSource.on(e,()=>{if(key==='CHAT_CHANGED'||key==='APP_READY')syncShared();scheduleControlRefresh();});
+   const e=ctx().eventTypes[key];if(e)ctx().eventSource.on(e,()=>{if(key==='CHAT_CHANGED'||key==='APP_READY'){sidebar.close();syncShared();}scheduleControlRefresh();});
   }
   $(document).on('change','#themes',scheduleControlRefresh);
   document.addEventListener('change',e=>{if(e.target?.id==='themes')scheduleControlRefresh();},true);

@@ -1,5 +1,7 @@
+export function cleanAlias(value){return Array.from(String(value??'').replace(/[\u0000-\u001f\u007f]/g,' ').trim()).slice(0,24).join('');}
+export function slotLabel(slot,index){const name=cleanAlias(slot?.alias);return name?'主题 '+(index+1)+' · '+name:'主题 '+(index+1);}
 export function themeSlots(b){
- if(Array.isArray(b?.slots))return b.slots.map(s=>({id:s.id,theme:s.theme,regex:Array.isArray(s.regex)?s.regex.map(r=>({...r})):[]}));
+ if(Array.isArray(b?.slots))return b.slots.map(s=>({id:s.id,theme:s.theme,alias:cleanAlias(s.alias),regex:Array.isArray(s.regex)?s.regex.map(r=>({...r})):[]}));
  if(!b?.dayTheme&&!b?.nightTheme)return [];
  const old=b.regexGroups,scope=b.scope;
  return ['day','night'].map(m=>({id:m,theme:b[m+'Theme']??'',regex:Array.isArray(old?.[m])?old[m].map(r=>({...r})):['global','scoped'].includes(scope)?(b[m]??[]).map(id=>({scope,id})):[]}));
