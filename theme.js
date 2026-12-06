@@ -28,7 +28,7 @@ export function resolveAppliedTheme(target,before,p,styleText,styleActive,bodyCo
 export const colorMap={"main_text_color":["#main-text-color-picker","--SmartThemeBodyColor"],"italics_text_color":["#italics-color-picker","--SmartThemeEmColor"],"underline_text_color":["#underline-color-picker","--SmartThemeUnderlineColor"],"quote_text_color":["#quote-color-picker","--SmartThemeQuoteColor"],"blur_tint_color":["#blur-tint-color-picker","--SmartThemeBlurTintColor"],"chat_tint_color":["#chat-tint-color-picker","--SmartThemeChatTintColor"],"user_mes_blur_tint_color":["#user-mes-blur-tint-color-picker","--SmartThemeUserMesBlurTintColor"],"bot_mes_blur_tint_color":["#bot-mes-blur-tint-color-picker","--SmartThemeBotMesBlurTintColor"],"shadow_color":["#shadow-color-picker","--SmartThemeShadowColor"],"border_color":["#border-color-picker","--SmartThemeBorderColor"]};
 export function cleanLocalTheme(raw,expectedName){
  if(!raw||typeof raw!=='object'||raw.name!==expectedName)throw Error('文件内的主题名称与所选主题不一致');
- if(typeof raw.custom_css!=='string'||!raw.custom_css.trim()||raw.custom_css.length>2000000)throw Error('请选择含完整自定义 CSS 的主题 JSON（CSS 不超过 2 MB）');
+ if(typeof raw.custom_css!=='string'||raw.custom_css.length>2000000)throw Error('请选择含 custom_css 字段的主题 JSON（允许空 CSS，上限 2 MB）');
  const out={name:raw.name,custom_css:raw.custom_css};
  for(const key of Object.keys(colorMap)){
   if(raw[key]===undefined)continue;
