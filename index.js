@@ -1,5 +1,6 @@
 import { isGenerating, messageFormatting, addCopyToCodeBlocks, isChatSaving, getRequestHeaders } from '../../../../script.js';
 import { needsRefresh, viewportTarget } from './viewport.js';
+import { ensureSettingsButton } from './mount.js';
 import { encodeStyleTags, decodeStyleTags } from '../../../chats.js';
 import { applyStylePins } from '../../../power-user.js';
 import { makeSharedStyles, modeFor } from './shared-styles.js';
@@ -216,8 +217,8 @@ function bootstrap(){
  }
  function mount(){
   const form=$el('#send_form');if(form&&!form.contains(stamp)){stamp=document.createElement('button');stamp.type='button';stamp.id='hkd-switch-stamp';let timer,held=false;stamp.addEventListener('pointerdown',e=>{if(e.button!==0)return;held=false;clearTimeout(timer);timer=setTimeout(()=>{held=true;openSettings();},550);});stamp.addEventListener('contextmenu',e=>{e.preventDefault();e.stopPropagation();clearTimeout(timer);held=true;openSettings();});for(const e of ['pointerup','pointercancel','pointerleave'])stamp.addEventListener(e,()=>clearTimeout(timer));stamp.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();if(!held)switchMode();held=false;});form.append(stamp);}
-  const parent=$el('#extensions_settings2')??$el('#extensions_settings');if(parent&&!parent.contains(settingsBtn)){settingsBtn=document.createElement('button');settingsBtn.type='button';settingsBtn.id='hkd-settings-button';settingsBtn.className='menu_button';settingsBtn.textContent='港島日月 · 修改／重新绑定';settingsBtn.onclick=openSettings;parent.append(settingsBtn);}update();
+  const parent=$el('#extensions_settings2')??$el('#extensions_settings');settingsBtn=ensureSettingsButton(document,settingsBtn,parent,openSettings);update();
  }
- $(()=>{mount();const formatter=ctx().messageFormatter;if(formatter?.addHook){formatter.addHook(shared.hook,{stage:formatter.stage.AFTER_REGEX,order:formatter.order.LATEST});}syncShared();let pending=false;new MutationObserver(()=>{if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;if(!$el('#hkd-switch-stamp')||!$el('#hkd-settings-button'))mount();});}).observe(document.body,{childList:true,subtree:true});for(const key of ['CHAT_CHANGED','GENERATION_STARTED','GENERATION_ENDED','GENERATION_STOPPED','APP_READY']){const e=ctx().eventTypes[key];if(e)ctx().eventSource.on(e,()=>{mount();if(key==='CHAT_CHANGED'||key==='APP_READY')syncShared();setTimeout(update,100);});}$(document).on('change','#themes',update);});
+ $(()=>{mount();const formatter=ctx().messageFormatter;if(formatter?.addHook){formatter.addHook(shared.hook,{stage:formatter.stage.AFTER_REGEX,order:formatter.order.LATEST});}syncShared();let pending=false;new MutationObserver(()=>{if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;if(!stamp?.isConnected||!settingsBtn?.isConnected)mount();});}).observe(document.body,{childList:true,subtree:true});for(const key of ['CHAT_CHANGED','GENERATION_STARTED','GENERATION_ENDED','GENERATION_STOPPED','APP_READY']){const e=ctx().eventTypes[key];if(e)ctx().eventSource.on(e,()=>{mount();if(key==='CHAT_CHANGED'||key==='APP_READY')syncShared();setTimeout(update,100);});}$(document).on('change','#themes',update);});
 }
 bootstrap();
