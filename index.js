@@ -1,7 +1,8 @@
 import { isGenerating, messageFormatting, addCopyToCodeBlocks, isChatSaving, getRequestHeaders } from '../../../../script.js';
 import { needsRefresh, viewportTarget } from './viewport.js';
 import { ensureSettingsButton } from './mount.js';
-import { getProfile, putProfile, nextMode } from './profiles.js';
+import { profiles, getProfile, putProfile, nextMode } from './profiles.js';
+import { mergeCache, getCache, withoutCache, referencingProfiles } from './cache.js';
 import { encodeStyleTags, decodeStyleTags } from '../../../chats.js';
 import { applyStylePins } from '../../../power-user.js';
 import { makeSharedStyles, modeFor } from './shared-styles.js';
@@ -15,6 +16,15 @@ function bootstrap(){
  const $el=s=>document.querySelector(s);
  const avatar=()=>{const c=ctx();return c.groupId?null:c.characters[c.characterId]?.avatar;};
  const currentProfile=()=>getProfile(config(),avatar());
+ const cache=()=>getCache(config());
+ function storeCache(next){
+  const c=config();
+  c.themeCache=next;
+  // Profiles contain bindings only after migration; legacy fields cannot resurrect a deleted cache.
+  c.profiles=profiles(c).map(({localThemes,...p})=>p);
+  delete c.localThemes;
+  ctx().saveSettingsDebounced();
+ }
  const themes=()=>Array.from($el('#themes')?.options??[],o=>o.value).filter(Boolean);
  const power=()=>ctx().powerUserSettings;
  const themeNow=()=>power().theme;
@@ -62,7 +72,7 @@ function bootstrap(){
   if(themeNow()!==target.name)throw Error('主题名称被其他美化控制器恢复；请检查砚台的角色专属固定主题');
   const known=typeof target.custom_css==='string';
   if(known){
-   if(target.localFile)applyKnownColors(target);
+   if(target.localFile||colorProblem(target,power()))applyKnownColors(target);
    if(colorProblem(target,power()))throw Error(colorProblem(target,power()));
    const style=$el('#custom-style');
    if(normalizeCss(power().custom_css)!==normalizeCss(target.custom_css)||normalizeCss(style?.textContent)!==normalizeCss(target.custom_css)||(!style?.sheet&&target.custom_css.length>0))dispatchCSS(target.custom_css);
@@ -75,7 +85,7 @@ function bootstrap(){
  function update(){if(!stamp)return;const profile=currentProfile(),b=profile?.binding;const mode=b&&themeNow()===b.nightTheme?'night':b&&themeNow()===b.dayTheme?'day':profile?.lastMode==='night'?'night':'day';stamp.dataset.mode=mode;const glyph=b?(mode==='night'?'☾':'☀'):'⇄';if(stamp.textContent!==glyph)stamp.textContent=glyph;stamp.title=stamp.ariaLabel=b?'切换主题 A/B（长按修改绑定）':'为当前角色绑定两套主题';stamp.disabled=busy||isGenerating();stamp.hidden=!avatar()||profile?.enabled===false;}
  function syncCheckboxes(arr){for(const s of arr){const row=document.getElementById(s.id);const input=row?.querySelector('.disable_regex');if(input)input.checked=!!s.disabled;}}
  function verifyRegex(scope,next){const current=scripts(scope);if(current.length!==next.length||next.some(s=>{const found=current.filter(x=>x.id===s.id);return found.length!==1||!!found[0].disabled!==!!s.disabled;}))throw Error('正则保存后的状态不一致');}
- async function applyBinding(b,mode,{previous=null,saveBinding=false,enabled=true,localThemes=currentProfile()?.localThemes??[]}={}){
+ async function applyBinding(b,mode,{previous=null,saveBinding=false,enabled=true,localThemes=cache()}={}){
   if(blocked())throw Error('请等生成、保存或编辑结束再操作');validBinding(b);
   const manageRegex=b.scope!=='none';
   const oldSnapshot=captureTheme(),oldTheme=oldSnapshot.name,oldCSS=oldSnapshot.custom_css,chatId=ctx().getCurrentChatId(),char=avatar();
@@ -171,8 +181,8 @@ function bootstrap(){
    const err=problem(target);if(err)throw Error(err+'（聊天刷新后）');
    if(manageRegex)verifyRegex(b.scope,next);
    const previousProfile=currentProfile();
-   config().profiles=putProfile(config(),{binding:b,enabled:saveBinding?enabled:previousProfile?.enabled!==false,localThemes,lastMode:mode});
-   ctx().saveSettingsDebounced();
+   config().profiles=putProfile(config(),{binding:b,enabled:saveBinding?enabled:previousProfile?.enabled!==false,lastMode:mode});
+   if(saveBinding)storeCache(localThemes);else ctx().saveSettingsDebounced();
   }catch(e){
    console.error('[港島日月]',e);
    const failures=[];
@@ -197,24 +207,58 @@ function bootstrap(){
   const day=field(dialog,'主题 A（日光）',opts,preferred(b.dayTheme,themeNow()));
   const night=field(dialog,'主题 B（月色）',opts,preferred(b.nightTheme));
   const localSection=document.createElement('section');
-  const localTitle=document.createElement('h4');localTitle.textContent='本地主题文件（兼容）';localSection.append(localTitle);
-  const localHint=document.createElement('p');localHint.textContent='若主题名称已改变但 CSS 不变，请在下方选择原始白天、夜间 JSON。仅使用你信任的主题文件；CSS 可含外部字体或图片。文件保存在本机酒馆设置，不上传 GitHub。已有文件不必重复选择。';localSection.append(localHint);
-  const localInputs={};
+  const localTitle=document.createElement('h4');localTitle.textContent='共享主题缓存（可选兼容）';localSection.append(localTitle);
+  const localHint=document.createElement('p');localHint.textContent='默认使用酒馆已导入的主题；若原生 CSS 未切换，请选择可信的原始 JSON。已缓存的主题可供所有角色使用，同名文件会更新共享缓存。仅保存在酒馆设置，不上传 GitHub。';localSection.append(localHint);
+  const localInputs={},refreshers=[];
   for(const [m,select] of [['day',day],['night',night]]){
    const label=document.createElement('label');label.textContent=m==='day'?'主题 A JSON':'主题 B JSON';
    const input=document.createElement('input');input.type='file';input.accept='.json,application/json';input.className='hkd-local-file';const status=document.createElement('small');
-   const refresh=()=>{const saved=(profile?.localThemes??[]).some(x=>x?.name===select.value);status.textContent=input.files?.[0]?.name??(saved?' 已保存本地文件':' 未选择（使用原生主题）');};
-   input.addEventListener('change',refresh);select.addEventListener('change',()=>{input.value='';refresh();});refresh();label.append(input,status);localSection.append(label);localInputs[m]=input;
+   const refresh=()=>{const saved=cache().some(x=>x?.name===select.value);status.textContent=input.files?.[0]?.name??(saved?' 已有共享缓存（无需再选）':' 未缓存（使用原生主题）');};
+   input.addEventListener('change',refresh);select.addEventListener('change',()=>{input.value='';refresh();});refresh();refreshers.push(refresh);label.append(input,status);localSection.append(label);localInputs[m]=input;
   }
+  const manager=document.createElement('details');manager.className='hkd-cache-manager';
+  const summary=document.createElement('summary');manager.append(summary);
+  const list=document.createElement('div');manager.append(list);localSection.append(manager);
+  const importLabel=document.createElement('label');importLabel.textContent='新增／更新共享缓存（任选已导入主题 JSON）';
+  const cacheInput=document.createElement('input');cacheInput.type='file';cacheInput.accept='.json,application/json';cacheInput.className='hkd-local-file';
+  importLabel.append(cacheInput);manager.append(importLabel);
+  const importButton=document.createElement('button');importButton.type='button';importButton.textContent='保存到共享缓存';manager.append(importButton);
+  function refreshCacheUI(){
+   const items=cache();summary.textContent='管理共享缓存（'+items.length+' 套）';list.replaceChildren();
+   for(const item of items){
+    const row=document.createElement('div');row.className='hkd-cache-row';
+    const label=document.createElement('span');label.textContent=item.name+' · '+Math.ceil(item.custom_css.length/1024)+' KB';
+    const remove=document.createElement('button');remove.type='button';remove.textContent='删除';
+    remove.onclick=()=>{if(busy)return;const refs=referencingProfiles(profiles(config()),item.name);
+     if(!window.confirm('删除共享缓存「'+item.name+'」？'+(refs?' '+refs+' 张角色卡仍绑定该主题，之后会改用酒馆原生主题。':'')+' 不删除原生美化或角色绑定。'))return;
+     storeCache(withoutCache(cache(),item.name));refreshCacheUI();say('已删除缓存，原主题保留','success');};
+    row.append(label,remove);list.append(row);
+   }
+   if(!items.length){const empty=document.createElement('small');empty.textContent='暂无缓存；可直接使用原生主题。';list.append(empty);}
+   for(const refresh of refreshers)refresh();
+  }
+  async function parseThemeFile(file,expected){
+   if(!file||file.size>4000000)throw Error('请选择不超过 4 MB 的主题 JSON');
+   const parsed=JSON.parse((await file.text()).replace(/^\uFEFF/,''));
+   if(!themes().includes(parsed?.name))throw Error('请先在酒馆导入对应名称的全局美化');
+   return cleanLocalTheme(parsed,expected??parsed.name);
+  }
+  importButton.onclick=async()=>{if(busy||importButton.disabled)return;importButton.disabled=true;
+   try{const item=await parseThemeFile(cacheInput.files?.[0]);if(busy)throw Error('正在切换，请稍后重试');
+    if(cache().some(x=>x.name===item.name)&&!window.confirm('更新所有角色共享的「'+item.name+'」缓存？'))return;
+    storeCache(mergeCache(cache(),[item]));cacheInput.value='';refreshCacheUI();say('共享缓存已保存','success');
+   }catch(e){say(e.message,'error');}finally{importButton.disabled=false;}
+  };
+  refreshCacheUI();
   dialog.append(localSection);
   async function readSelectedLocalThemes(){
-   const saved=profile?.localThemes??[],result=[];
+   const result=[];
    for(const [m,name] of [['day',day.value],['night',night.value]]){
     const file=localInputs[m].files?.[0];
-    if(file){if(file.size>4000000)throw Error('主题文件太大（上限 4 MB）');const parsed=JSON.parse((await file.text()).replace(/^\uFEFF/,''));result.push(cleanLocalTheme(parsed,name));}
-    else{const existing=saved.find(x=>x?.name===name);if(existing)result.push(cleanLocalTheme(existing,name));}
+    if(file){result.push(await parseThemeFile(file,name));}
    }
-   return result;
+   for(const item of result)if(cache().some(x=>x.name===item.name&&x.custom_css!==item.custom_css)&&!window.confirm('更新所有角色共享的「'+item.name+'」缓存？'))throw Error('已取消更新缓存');
+   return mergeCache(cache(),result);
   }
   const mode=field(dialog,'保存后使用',[['day','主题 A'],['night','主题 B']],themeNow()===b.nightTheme?'night':themeNow()===b.dayTheme?'day':profile?.lastMode==='night'?'night':'day');
   const scope=field(dialog,'正则联动（可选）',[['none','仅切换主题，不管理正则'],['global','黎奖专用：全局正则'],['scoped','黎奖专用：当前角色局部正则']],b.scope??'none');const group=document.createElement('div');dialog.append(group);let fields={};
@@ -228,6 +272,6 @@ function bootstrap(){
   const form=$el('#send_form');if(form&&!form.contains(stamp)){stamp=document.createElement('button');stamp.type='button';stamp.id='hkd-switch-stamp';let timer,held=false;stamp.addEventListener('pointerdown',e=>{if(e.button!==0)return;held=false;clearTimeout(timer);timer=setTimeout(()=>{held=true;openSettings();},550);});stamp.addEventListener('contextmenu',e=>{e.preventDefault();e.stopPropagation();clearTimeout(timer);held=true;openSettings();});for(const e of ['pointerup','pointercancel','pointerleave'])stamp.addEventListener(e,()=>clearTimeout(timer));stamp.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();if(!held)switchMode();held=false;});form.append(stamp);}
   const parent=$el('#extensions_settings2')??$el('#extensions_settings');settingsBtn=ensureSettingsButton(document,settingsBtn,parent,openSettings);update();
  }
- $(()=>{mount();const formatter=ctx().messageFormatter;if(formatter?.addHook){formatter.addHook(shared.hook,{stage:formatter.stage.AFTER_REGEX,order:formatter.order.LATEST});}syncShared();let pending=false;new MutationObserver(()=>{if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;if(!stamp?.isConnected||!settingsBtn?.isConnected)mount();});}).observe(document.body,{childList:true,subtree:true});for(const key of ['CHAT_CHANGED','GENERATION_STARTED','GENERATION_ENDED','GENERATION_STOPPED','APP_READY']){const e=ctx().eventTypes[key];if(e)ctx().eventSource.on(e,()=>{mount();if(key==='CHAT_CHANGED'||key==='APP_READY')syncShared();setTimeout(update,100);});}$(document).on('change','#themes',update);});
+ $(()=>{if(!Array.isArray(config().themeCache)&&(config().binding||Array.isArray(config().profiles)||Array.isArray(config().localThemes)))storeCache(cache());mount();const formatter=ctx().messageFormatter;if(formatter?.addHook){formatter.addHook(shared.hook,{stage:formatter.stage.AFTER_REGEX,order:formatter.order.LATEST});}syncShared();let pending=false;new MutationObserver(()=>{if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;if(!stamp?.isConnected||!settingsBtn?.isConnected)mount();});}).observe(document.body,{childList:true,subtree:true});for(const key of ['CHAT_CHANGED','GENERATION_STARTED','GENERATION_ENDED','GENERATION_STOPPED','APP_READY']){const e=ctx().eventTypes[key];if(e)ctx().eventSource.on(e,()=>{mount();if(key==='CHAT_CHANGED'||key==='APP_READY')syncShared();setTimeout(update,100);});}$(document).on('change','#themes',update);});
 }
 bootstrap();
